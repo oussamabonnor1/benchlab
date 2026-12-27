@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 import uvicorn
+from conftest import cannot_test
 from playwright.sync_api import Error, expect, sync_playwright
 from test_app import PretendModel
 
@@ -81,14 +82,15 @@ def address(app):
 
 
 @pytest.fixture
-def page(address):
+def page(address, monkeypatch):
     if not toolchains.browser_dir():
-        pytest.skip("the browser isn't here yet: Bench Lab downloads it before its first 3D test")
+        cannot_test("the browser isn't here yet: Bench Lab downloads it before its first 3D test")
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(toolchains.browser_dir()))
     with sync_playwright() as pw:
         try:
-            browser = pw.chromium.launch(executable_path=next(toolchains.browser_dir().rglob("*headless*shell"), None))
+            browser = pw.chromium.launch()
         except Error as e:
-            pytest.skip(f"the browser doesn't start: {e}")
+            cannot_test(f"the browser doesn't start: {e}")
         page = browser.new_page(base_url=address)
         page.problems = []
         page.on("console", lambda m: page.problems.append(m.text) if m.type == "error" else None)

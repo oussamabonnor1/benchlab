@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -198,7 +199,14 @@ def test_a_file_of_the_version_before_can_be_resumed(client, model_server, setti
     with db.conn() as c:
         fields = lambda: {r["name"] for r in c.execute("PRAGMA table_info(runs)")}  # noqa: E731
         now = fields()
-        c.execute("ALTER TABLE runs DROP COLUMN elapsed")
+        # built again rather than DROP COLUMN, which the SQLite of Ubuntu 24.04 can't do after a comment
+        made = c.execute("SELECT sql FROM sqlite_master WHERE name='runs'").fetchone()[0]
+        before = ", ".join(r["name"] for r in c.execute("PRAGMA table_info(runs)") if r["name"] != "elapsed")
+        c.execute(f"CREATE TEMP TABLE kept AS SELECT {before} FROM runs")
+        c.execute("DROP TABLE runs")
+        c.execute(re.sub(r",([^\n]*)\n *elapsed [^\n]*", r"\1", made))
+        assert fields() == now - {"elapsed"}
+        c.execute(f"INSERT INTO runs ({before}) SELECT {before} FROM kept")
         c.execute("UPDATE runs SET status='paused'")
         c.execute("PRAGMA user_version = 1")
     DB(settings.db_path)            # as when Bench Lab starts

@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
+from conftest import cannot_test
 
 from benchlab import threejs, toolchains
 from benchlab.benchmarks.threed import TASKS, check_page
@@ -145,11 +146,11 @@ def grade(key: str, js: str):
 @pytest.fixture(scope="module", autouse=True)
 def browser():
     if not (threejs.LIBRARY / "ready").exists() or not toolchains.browser_dir().exists():
-        pytest.skip("three.js and the browser aren't here yet: Bench Lab downloads them before its first 3D test")
+        cannot_test("three.js and the browser aren't here yet: Bench Lab downloads them before its first 3D test")
     try:
         threejs.prepare()
     except RuntimeError as e:
-        pytest.skip(str(e))
+        cannot_test(str(e))
 
 
 @pytest.fixture(scope="module")

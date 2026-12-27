@@ -29,3 +29,8 @@ def settings(tmp_path):
                  db_path=tmp_path / "benchlab.sqlite")
     startup.apply(s)
     return s
+
+
+def cannot_test(why: str):
+    """Skips a test that needs something this computer doesn't have. On GitHub it was downloaded first, so there it fails."""
+    (pytest.fail if os.environ.get("CI") else pytest.skip)(why)
