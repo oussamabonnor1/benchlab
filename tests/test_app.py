@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from benchlab import cli, config, limits, scheduler
+from benchlab.backends import trouble
 from benchlab.benchmarks.established import _BFCL_KINDS, BFCL
 from benchlab.config import BackendConfig
 from benchlab.core import REGISTRY, ModelResponse
@@ -28,6 +29,9 @@ class PretendModel(BaseHTTPRequestHandler):
     status = 200
 
     def do_GET(self):
+        if self.server.key and self.headers["Authorization"] != f"Bearer {self.server.key}":
+            self.send_error(401)
+            return
         self.reply(json.dumps({"data": [{"id": "good"}, {"id": "other"}]}).encode(), "application/json")
 
     def do_POST(self):
@@ -57,7 +61,7 @@ class PretendModel(BaseHTTPRequestHandler):
 @pytest.fixture
 def model_server(settings):
     server = ThreadingHTTPServer(("127.0.0.1", 0), PretendModel)
-    server.broken, server.slow, server.asked, server.no_tools = False, 0, [], False
+    server.broken, server.slow, server.asked, server.no_tools, server.key = False, 0, [], False, ""
     server.says = {"delta": {"content": "ANSWER: 42"}}
     threading.Thread(target=server.serve_forever, daemon=True).start()
     settings.backends[0].base_url = f"http://127.0.0.1:{server.server_port}"
@@ -141,6 +145,31 @@ def test_an_unexpected_problem_ends_the_run_cleanly(client, model_server, monkey
     rid = run(client, models=["good", "other"])
     rep = client.get(f"/api/runs/{rid}/report").json()
     assert rep["run"]["status"] == "failed" and {m["status"] for m in rep["models"]} == {"failed"}
+
+
+def test_a_key_problem_is_told_apart_from_a_server_that_is_off(client, model_server):
+    def status():
+        st = client.get("/api/backends/local/status").json()
+        return st["ok"], st.get("key"), st.get("error")
+    model_server.key = "right"
+    assert status() == (False, "missing", "local needs an API key.")
+    assert client.post("/api/runs", json=CFG).json()["detail"] == "local needs an API key."
+    client.post("/api/backends/local", json={"api_key": "wrong"})
+    assert status() == (False, "refused", "local refused the API key.")
+    client.post("/api/backends/local", json={"api_key": " right "})
+    assert status() == (True, None, None)
+    model_server.shutdown()
+    model_server.server_close()
+    assert status() == (False, "", "local is offline.")
+
+
+@pytest.mark.parametrize("key, code, what", [("", 200, "missing"), ("k", 401, "refused"), ("k", 403, "limited"), ("k", 200, "")])
+def test_what_is_wrong_with_a_studio_key(monkeypatch, key, code, what):
+    def get(_, url, **__):
+        ok = "/api/health" in url
+        return httpx.Response(200 if ok else code, json={}, request=httpx.Request("GET", url))
+    monkeypatch.setattr(httpx.Client, "get", get)
+    assert trouble(BackendConfig("studio", "unsloth", "http://127.0.0.1:9", api_key=key))[1] == what
 
 
 def test_nothing_starts_on_a_server_that_is_off(client, model_server):

@@ -1,6 +1,6 @@
 // The New run page: server, profile, thinking, models, then start now or schedule.
 import { $, $$, api, backendKind, backendUrl, CFG, effLabel, effLevels, esc, fmtDur, fmtSoon, latest, loadResults, modelNote, pct, plural, profileLabel, profileTotal, readStore, reloadConfig, S, shortName, shownLevel } from "./core.js";
-import { madeBy, modelLogo, namesHtml, serverLogo } from "./logos.js";
+import { madeBy, modelLogo, namesHtml, serverApp, serverLogo } from "./logos.js";
 import { closeDrawer, effMark, ICONS, openDrawer, profileMark, questionInputs, skeleton, tip, toast } from "./ui.js";
 import { shownRuns } from "./ranking.js";
 import { go, onPage } from "./nav.js";
@@ -36,18 +36,11 @@ function wire() {
   $("#nr-refresh").onclick = () => loadModels(true);
   $("#nr-sched").ontoggle = () => { if ($("#nr-sched").open && !$("#nr-sched-at").value) $("#nr-sched-at").value = defaultSchedTime(); $("#nr-sched-err").textContent = ""; };
   $("#nr-sched-go").onclick = scheduleRun;
-  $("#nr-key-save").onclick = async () => {
-    await api(backendUrl(run.backend), { method: "POST", body: { api_key: $("#nr-key-input").value } });
-    $("#nr-key-input").value = "";
-    await reloadConfig();
-    loadModels(true);
-  };
 }
 
 // copyOf: an earlier run whose settings to start from
 export async function loadNewRun({ copyOf } = {}) {
   if (!wired) wire();
-  $("#cfg-path").textContent = CFG.config_path;
   const servers = CFG.backends.filter((b) => b.enabled), known = (name) => servers.some((b) => b.name === name);
   $("#nr-backend").innerHTML = servers.map((b) => `<option value="${esc(b.name)}" title="${esc(b.base_url)}">${esc(b.name)} · ${esc(b.base_url.replace(/^https?:\/\//, "").replace(/\/.*$/, ""))}</option>`).join("");
   if (copyOf) copySettings(copyOf);
@@ -186,7 +179,6 @@ async function loadModels(refresh = false) {
   if (!current()) return; // the user switched server meanwhile
   btn.disabled = false; btn.innerHTML = `${ICONS.rerun}Refresh`;
   setTrouble(st.ok ? "" : st.error);
-  $("#nr-key").classList.toggle("hidden", !(unsloth && !st.ok && /key|401|auth/i.test(st.error || "")));
   if (st.ok) {
     localStorage.setItem(cacheStore, JSON.stringify({ models: st.models }));
     showModels(st.models);
@@ -194,9 +186,30 @@ async function loadModels(refresh = false) {
     status.innerHTML = `<span class="status done">● connected</span> ${st.models.length} models${refresh ? " · refreshed" : ""}`;
     return;
   }
+  if (st.key) return askForKey(st.key);
   status.innerHTML = `<span class="status failed">● ${esc(st.error)}</span>${cached.length ? " Its last known models are shown." : ""}`;
   if (!cached.length) $("#nr-models").innerHTML = `<div class="empty">Can't reach <b>${esc(run.backend)}</b>, so there are no models to show.<br>
     Start it, or check its address in <a href="#" data-goto="settings" data-section="set-servers">Settings</a>.</div>`;
+}
+// In place of the models: the server is there, but it needs an API key, or another one
+const KEY_ASKS = { missing: "needs an API key", refused: "refused this API key", limited: "needs a key with Full access" };
+function askForKey(what) {
+  const name = run.backend, server = CFG.backends.find((b) => b.name === name), { file, app } = serverApp(server);
+  $("#nr-backend-status").innerHTML = '<span class="status failed">● no access</span>';
+  $("#nr-offline").innerHTML = "";       // said once, in the box
+  models = [];
+  $("#nr-models").innerHTML = `<form class="key-ask">${serverLogo(server)}<h3>${esc(file === "server" ? name : app)} ${KEY_ASKS[what]}</h3>
+    ${server.kind === "unsloth" ? '<p class="muted">In Studio: <b>Settings → API keys</b>, with <b>Full</b> access.</p>' : ""}
+    <div class="row"><input type="password" placeholder="Paste the key" aria-label="API key" autocomplete="off" required ${tip("Saved on this computer only")}><button class="btn primary">${ICONS.check}Save</button></div></form>`;
+  $("#nr-models form").onsubmit = async (e) => {
+    e.preventDefault();
+    $("button", e.target).disabled = true;
+    try { await api(backendUrl(name), { method: "POST", body: { api_key: $("input", e.target).value } }); }
+    catch (err) { $("button", e.target).disabled = false; throw err; }       // shown as a message
+    await reloadConfig();
+    if (run.backend === name) loadModels(true);
+  };
+  updatePlan();
 }
 function showModels(list) {
   models = list;

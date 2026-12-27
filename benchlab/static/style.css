@@ -199,8 +199,9 @@ td.heat.na { color: var(--text-tertiary); }
 .spinner { width: 14px; height: 14px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%;
   animation: spin .8s linear infinite; flex: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.keybox { background: var(--surface-2); padding: 12px 14px; border-radius: 10px; margin-top: 10px; display: grid; gap: 8px; }
-.keybox input { min-width: 220px; }
+.key-ask { display: grid; justify-items: center; gap: 12px; padding: 54px 18px 60px; text-align: center; }
+.key-ask .mlogo { width: 52px; height: 52px; margin: 0; } .key-ask h3 { margin: 4px 0 0; font-size: var(--text-xl); } .key-ask p { margin: 0; }
+.key-ask .row { margin-top: 6px; width: min(400px, 100%); flex-wrap: nowrap; } .key-ask input { flex: 1; min-width: 0; }
 .bench-item { display: flex; align-items: center; gap: 7px; font-size: var(--text-m); }
 .bench-item input[type=number] { width: 74px; padding: 4px 7px; margin-left: auto; }
 

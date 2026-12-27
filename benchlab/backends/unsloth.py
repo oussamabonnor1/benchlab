@@ -12,7 +12,7 @@ import uuid
 import httpx
 
 from ..core import Item, whole
-from .base import HELLO, BackendError, GenOptions, ModelInfo, Writing, patient
+from .base import HELLO, BackendError, GenOptions, KeyProblem, ModelInfo, Writing, patient
 from .openai import OpenAIBackend
 
 logger = logging.getLogger(__name__)
@@ -28,14 +28,11 @@ class UnslothBackend(OpenAIBackend):
         h.raise_for_status()
         info = {"ok": True, "service": h.json().get("service")}
         if not self.cfg.api_key:
-            raise BackendError("Unsloth Studio is reachable, but no API key is configured. "
-                               "Create one in Studio (Settings -> API keys, access: Full) and add it in Settings.")
+            raise KeyProblem(self.cfg.name, "missing")
         r = self.http.get(self.base + "/v1/status", timeout=15)
-        if r.status_code == 401:
-            raise BackendError("Unsloth Studio refused the API key (401). Check it in Settings.")
         if r.status_code == 403:
-            raise BackendError("API key lacks permission. Create a key with 'Full' access so models can be loaded.")
-        r.raise_for_status()
+            raise KeyProblem(self.cfg.name, "limited")
+        self.check(r)
         info["status"] = _pick(r.json(), "active_model", "model_identifier", "loaded")
         return info
 

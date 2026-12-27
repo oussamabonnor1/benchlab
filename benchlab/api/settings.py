@@ -13,7 +13,7 @@ from fastapi import Path as InPath
 from pydantic import BaseModel, Field, field_validator
 
 from .. import __version__, effort, hardware, limits, sandbox, toolchains, userdata
-from ..backends import BackendError, make_backend, trouble
+from ..backends import BackendError, KeyProblem, make_backend, trouble
 from ..config import CONFIG_PATH, MODEL_HOST, BackendConfig, clean_url, save_settings
 from ..core import CATEGORIES, REGISTRY, RETIRED
 from ..profiles import BUILTIN, PROFILES, apply_config, counts_for, profile_to_config
@@ -133,7 +133,6 @@ def routes(app: App) -> APIRouter:
             "categories": CATEGORIES,
             "use_cases": {k: {"label": v["label"], "weights": use_case_weights(k)} for k, v in USE_CASES.items()},
             "hardware": hardware_info(),
-            "config_path": str(CONFIG_PATH),
             "paths": {"Settings file (servers, keys, profiles)": str(CONFIG_PATH),
                       "Your benchmarks and edits": str(userdata.CUSTOM_DIR),
                       "Downloaded datasets": str(s.data_dir / "datasets"),
@@ -155,17 +154,19 @@ def routes(app: App) -> APIRouter:
     # ---------------------------------------------------------------- servers
     @api.get("/backends/{name}/status")
     def server_status(name: str, refresh: bool = False):
-        if why := trouble(server(name)):
-            return {"ok": False, "error": why, "models": []}
+        why, key = trouble(server(name))
+        if why:
+            return {"ok": False, "error": why, "key": key, "models": []}
         with make_backend(server(name)) as be:
             try:
                 return {"ok": True, "models": [m.to_dict() for m in be.list_models(refresh=refresh)]}
             except (httpx.HTTPError, BackendError, ValueError) as e:
-                return {"ok": False, "error": str(e) or type(e).__name__, "models": []}
+                key = e.what if isinstance(e, KeyProblem) else ""
+                return {"ok": False, "error": str(e) or type(e).__name__, "key": key, "models": []}
 
     @api.get("/backends/{name}/online")
     def server_online(name: str):
-        why = trouble(server(name))
+        why, _ = trouble(server(name))
         return {"ok": not why, "error": why}
 
     @api.post("/backends/{name}")

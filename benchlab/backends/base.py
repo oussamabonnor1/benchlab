@@ -62,6 +62,14 @@ class BackendError(RuntimeError):
     pass
 
 
+class KeyProblem(BackendError):
+    """The server is there, but not with this API key. what: "missing", "refused" or "limited" (it may not load models)."""
+    def __init__(self, name: str, what: str):
+        self.what = what
+        super().__init__({"missing": f"{name} needs an API key.", "refused": f"{name} refused the API key.",
+                          "limited": f"{name} needs an API key with Full access, to load models."}[what])
+
+
 @dataclass
 class Writing:
     """An answer in progress. The lists grow as it comes in."""
@@ -91,6 +99,12 @@ class Backend:
 
     def __exit__(self, *_) -> None:
         self.close()
+
+    def check(self, r: httpx.Response) -> None:
+        """Says so when an answer is a refusal of the API key, or any other error."""
+        if r.status_code in (401, 403):
+            raise KeyProblem(self.cfg.name, "refused" if self.cfg.api_key else "missing")
+        r.raise_for_status()
 
     # -- discovery -----------------------------------------------------------
     def ping(self) -> dict:

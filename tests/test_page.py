@@ -457,6 +457,33 @@ def test_start_waits_for_the_server(page):
     assert not page.problems
 
 
+def test_new_run_asks_for_a_missing_key(page):
+    page.goto("/")
+    api, saved, what = "**/api/backends/local", [], "missing"
+    trouble = lambda: {"ok": False, "error": "local needs an API key.", "key": what, "models": []}  # noqa: E731
+    page.route(f"{api}/*", lambda route: route.fulfill(json=trouble()))
+    page.route(api, lambda route: (saved.append(route.request.post_data_json), route.fulfill(json={"ok": True})))
+    page.click('nav [data-tab="newrun"]')
+    box, start = page.locator(".key-ask"), page.locator("#nr-start")
+    expect(box).to_contain_text("local needs an API key")
+    expect(box.locator(".mlogo")).to_be_visible()
+    expect(page.locator("#nr-offline")).to_be_hidden()                # said once
+    expect(start).to_be_disabled()
+    what = "refused"
+    page.get_by_label("API key").fill("wrong")
+    page.keyboard.press("Enter")
+    expect(box).to_contain_text("local refused this API key")
+    page.unroute(f"{api}/*")
+    page.get_by_label("API key").fill("right")
+    box.get_by_role("button", name="Save").click()
+    expect(page.locator("#nr-models .model-row")).to_have_count(1)
+    expect(box).to_have_count(0)
+    assert saved == [{"api_key": "wrong"}, {"api_key": "right"}]
+    page.check("#nr-models tbody input")
+    expect(start).to_be_enabled()
+    assert page.problems == []
+
+
 def test_rerun_drops_models_that_are_gone(page, results):
     gone = {"ok": True, "models": [{"id": "other"}, {"id": CODE, "extra": {"partial": True}}]}
     page.route("**/api/backends/*/status*", lambda route: route.fulfill(json=gone))

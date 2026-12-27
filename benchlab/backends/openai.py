@@ -8,7 +8,7 @@ import time
 import httpx
 
 from ..core import Item, ModelResponse
-from .base import HELLO, Backend, BackendError, GenOptions, ModelInfo, Writing, b64, patient, split_thinking, tokens
+from .base import HELLO, Backend, GenOptions, ModelInfo, Writing, b64, patient, split_thinking, tokens
 
 
 class OpenAIBackend(Backend):
@@ -17,16 +17,12 @@ class OpenAIBackend(Backend):
 
     def ping(self) -> dict:
         r = self.http.get(self.base + "/v1/models", timeout=HELLO)
-        if r.status_code == 401:
-            raise BackendError("The server is there but refused the API key (401). Check it in Settings.")
-        r.raise_for_status()
+        self.check(r)
         return {"ok": True}
 
     def list_models(self, refresh: bool = False) -> list[ModelInfo]:
         r = self.http.get(self.base + "/v1/models", timeout=patient(180))
-        if r.status_code == 401:
-            raise BackendError("The server wants an API key: add it in Settings.")
-        r.raise_for_status()
+        self.check(r)
         out = []
         for m in r.json().get("data", []):
             out.append(ModelInfo(id=m["id"], backend=self.cfg.name, label=m.get("id"),

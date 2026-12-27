@@ -230,7 +230,7 @@ class Runner:
                 self.db.mark_stale_runs()
                 if self.db.run(resume_run)["status"] == "running":
                     raise RuntimeError("Another Bench Lab is busy with this run.")
-            if why := trouble(self.settings.backend(cfg.backend)):      # every question would fail
+            if why := trouble(self.settings.backend(cfg.backend))[0]:      # every question would fail
                 raise ValueError(why)
             before = 0.0
             if resume_run:

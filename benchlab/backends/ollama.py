@@ -18,7 +18,7 @@ class OllamaBackend(Backend):
 
     def ping(self) -> dict:
         r = self.http.get(self.base + "/api/version", timeout=HELLO)
-        r.raise_for_status()
+        self.check(r)
         return {"ok": True, "version": r.json().get("version")}
 
     def list_models(self, refresh: bool = False) -> list[ModelInfo]:
