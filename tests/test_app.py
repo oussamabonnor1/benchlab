@@ -277,6 +277,55 @@ def test_a_key_never_follows_a_server_to_another_address(client, settings):
     assert "secret" not in client.get("/api/config").text
 
 
+@pytest.mark.parametrize("change", ["moved", "moved, new key", "moved, same key",
+                                    "key replaced", "key removed",
+                                    "key pasted in New run", "deleted and added again",
+                                    "another server that shares the variable"])
+def test_a_key_from_the_environment_stays_away_after_a_change(tmp_path, monkeypatch, change):
+    """It's still in the environment at the next start, and must not come back for a server it wasn't meant for."""
+    monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "benchlab.toml")
+    config.CONFIG_PATH.write_text('[backends.my-box]\nkind = "openai"\nbase_url = "http://127.0.0.1:1"\n')
+    monkeypatch.setenv("BENCHLAB_MY_BOX_API_KEY", "secret")
+    s, path, name = config.load_settings(), "/api/backends/my-box", "my-box"
+    assert s.backends[0].api_key == "secret"
+    here, there = {"kind": "openai", "base_url": "http://127.0.0.1:1"}, {"kind": "openai", "base_url": "http://other.example"}
+    with TestClient(create_app(s), base_url="http://localhost:8765", headers={"X-Benchlab": "1"}) as c:
+        if change == "key pasted in New run":
+            assert c.post(path, json={"api_key": "mine"}).status_code == 200
+        elif change == "deleted and added again":
+            assert c.delete(path).status_code == 200 and c.put(path, json=there).status_code == 200
+        elif change == "another server that shares the variable":
+            name = "my_box"
+            assert c.put("/api/backends/my_box", json=there).status_code == 200
+        else:
+            body = {"moved": there, "moved, new key": {**there, "api_key": "mine"},
+                    "moved, same key": {**there, "api_key": "secret"},
+                    "key replaced": {**here, "api_key": "mine"},
+                    "key removed": {**here, "clear_key": True}}[change]
+            assert c.put(path, json=body).status_code == 200
+        now = s.backend(name).api_key
+    assert now == {"moved, new key": "mine", "key replaced": "mine", "key pasted in New run": "mine",
+                   "moved, same key": "secret"}.get(change, "")         # that last one was typed in for the new address
+    again = config.load_settings()
+    assert again.backend(name).api_key == now
+    if name == "my_box":
+        assert again.backend("my-box").api_key == "secret"              # the one it was meant for keeps it
+
+
+def test_other_changes_keep_the_key_from_the_environment(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "benchlab.toml")
+    config.CONFIG_PATH.write_text('[backends.b]\nkind = "openai"\nbase_url = "http://127.0.0.1:1"\n')
+    monkeypatch.setenv("BENCHLAB_B_API_KEY", "secret")
+    s = config.load_settings()
+    with TestClient(create_app(s), base_url="http://localhost:8765", headers={"X-Benchlab": "1"}) as c:
+        c.put("/api/backends/b", json={"kind": "openai", "base_url": "http://127.0.0.1:1/v2", "load_timeout": 60})
+    assert "secret" not in config.CONFIG_PATH.read_text()
+    assert config.load_settings().backends[0].api_key == "secret"
+    monkeypatch.setenv("BENCHLAB_B_URL", "http://127.0.0.1:7")          # an address of its own: the two belong together
+    b = config.load_settings().backends[0]
+    assert (b.base_url, b.api_key) == ("http://127.0.0.1:7", "secret")
+
+
 def test_a_leaderboard_row_is_one_run(client, model_server):
     first, last = run(client, overrides={"arithmetic": 30}), run(client, seed=6, profile="medium", overrides={"arithmetic": 16})
     rows = client.get("/api/leaderboard").json()

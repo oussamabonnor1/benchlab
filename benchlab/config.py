@@ -41,6 +41,7 @@ class BackendConfig:
     load_context: int = 0    # Unsloth only: context length to request when loading a model (0 = let Studio decide)
     load_timeout: int = 600  # Unsloth only: give up on a model load after this many seconds
     hardware: dict = field(default_factory=dict)  # the computer it runs on, if Bench Lab can't tell (see hardware.py)
+    env_key: bool = True     # False: its key was changed in the app, or it moved, so a key in the environment isn't for it
 
 
 @dataclass
@@ -65,11 +66,25 @@ class Settings:
         raise KeyError(f"No backend named {name!r}. Known: {[b.name for b in self.backends]}")
 
 
+def _env_prefix(b: BackendConfig) -> str:
+    return f"BENCHLAB_{b.name.upper().replace('-', '_')}_"
+
+
+def forget_env_key(s: Settings, b: BackendConfig) -> None:
+    """The app decides about this server's key from now on. The one in the environment is still there at the next start,
+    and would otherwise come back, for whatever address the server has by then."""
+    s.from_env.get(b.name, {}).pop("api_key", None)
+    if os.environ.get(_env_prefix(b) + "API_KEY") or (b.kind == "unsloth" and os.environ.get("UNSLOTH_API_KEY")):
+        b.env_key = False
+
+
 def _env_overrides(b: BackendConfig) -> dict:
-    prefix = f"BENCHLAB_{b.name.upper().replace('-', '_')}_"
+    prefix = _env_prefix(b)
     found = {}
     if url := os.environ.get(prefix + "URL"):
         found["base_url"] = clean_url(url, b.kind)
+    if not b.env_key and not url:       # with an address of its own in the environment, the two belong together
+        return found
     key = os.environ.get(prefix + "API_KEY")
     if not key and b.kind == "unsloth" and not b.api_key:
         from .hardware import is_here  # the key names no server, so it only goes to the one on this computer
@@ -110,7 +125,7 @@ def load_settings() -> Settings:
         backends=[BackendConfig(name, b.get("kind", "openai"), clean_url(b.get("base_url", ""), b.get("kind", "openai")),
                                 clean_key(b.get("api_key", "")),
                                 b.get("enabled", True), int(b.get("load_context", 0)), int(b.get("load_timeout", 600)),
-                                dict(b.get("hardware") or {}))
+                                dict(b.get("hardware") or {}), b.get("env_key", True))
                   for name, b in (raw.get("backends") or {}).items()] or
                  [BackendConfig("unsloth", "unsloth", f"http://{MODEL_HOST}:8888"),
                   BackendConfig("ollama", "ollama", f"http://{MODEL_HOST}:11434")],
@@ -166,7 +181,7 @@ def save_settings(s: Settings) -> None:
         lines += _table("limits", s.limits)
     for b in s.backends:
         lines += _table(f"backends.{_toml(b.name)}", {k: v for k, v in vars(_as_saved(s, b)).items()
-                                                         if k != "name" and v != {}})
+                                                         if k != "name" and v != {} and (k, v) != ("env_key", True)})
     for key, p in s.profiles.items():
         lines += _table(f"profiles.{_toml(key)}", p)
     text = "\n".join(lines)

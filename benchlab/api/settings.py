@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from .. import __version__, effort, hardware, limits, sandbox, toolchains, userdata
 from ..backends import BackendError, KeyProblem, make_backend, trouble
-from ..config import CONFIG_PATH, MODEL_HOST, BackendConfig, clean_url, save_settings
+from ..config import CONFIG_PATH, MODEL_HOST, BackendConfig, clean_url, forget_env_key, save_settings
 from ..core import CATEGORIES, REGISTRY, RETIRED
 from ..profiles import BUILTIN, PROFILES, apply_config, counts_for, profile_to_config
 from ..report import USE_CASES, use_case_weights
@@ -172,6 +172,7 @@ def routes(app: App) -> APIRouter:
     @api.post("/backends/{name}")
     def set_key(name: str, body: ApiKey):
         server(name).api_key = body.api_key.strip()
+        forget_env_key(s, server(name))
         save_settings(s)
         return {"ok": True}
 
@@ -185,11 +186,15 @@ def routes(app: App) -> APIRouter:
         if not b:
             b = BackendConfig(name, body.kind, url)
             s.backends.append(b)
+            s.from_env.pop(name, None)      # of one with the same name, deleted before
+            forget_env_key(s, b)
         moved = httpx.URL(b.base_url).copy_with(path="/") != httpx.URL(url).copy_with(path="/")
         key_removed = bool(moved and b.api_key and not body.api_key)
         if body.api_key or body.clear_key or key_removed:
             b.api_key = "" if body.clear_key else body.api_key.strip()
         b.kind, b.base_url, b.enabled = body.kind, url, body.enabled
+        if moved or body.api_key or body.clear_key:
+            forget_env_key(s, b)
         b.load_timeout = body.load_timeout
         if body.load_context is not None:
             b.load_context = body.load_context
