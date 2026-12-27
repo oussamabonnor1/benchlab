@@ -1,0 +1,30 @@
+# You don't need this file: everything here can be set in the app, which writes benchlab.toml for you.
+# To write it by hand, copy this to benchlab.toml.
+
+[general]
+port = 8765
+# host = "0.0.0.0"                # let other computers on your network open Bench Lab ...
+# allowed_hosts = ["my-pc.lan"]   # ... under these names or addresses
+
+[backends.unsloth]
+kind = "unsloth"
+base_url = "http://127.0.0.1:8888"
+api_key = ""          # made in Studio, with Full access (needed to load models); UNSLOTH_API_KEY works too, for a Studio on this computer
+load_context = 0      # context to load models with; 0 = let Bench Lab choose
+load_timeout = 600    # seconds before a stuck load is given up
+
+[backends.ollama]
+kind = "ollama"
+base_url = "http://127.0.0.1:11434"
+
+# Any other server with an OpenAI-style API
+# [backends.lmstudio]
+# kind = "openai"
+# base_url = "http://127.0.0.1:1234"
+# hardware = {gpu = "2 × RTX 4090", gpu_memory_gb = 48, label = "server"}   # if it runs on another computer
+
+# If the graphics card, memory or system isn't detected right
+# [hardware]
+# gpu = "NVIDIA GeForce RTX 4060 Ti"
+# gpu_memory_gb = 8
+# ram_gb = 64

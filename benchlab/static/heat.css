@@ -1,0 +1,18 @@
+/* The colours behind numbers, for the page and for exported reports.
+   Your own picks (Settings, look.js) arrive as --best-light, --best-dark, --best-ink-light... one set per theme. */
+:root {
+  /* the best is always the lighter one */
+  --heat-best: light-dark(var(--best-light, color-mix(in srgb, var(--good) 20%, transparent)), var(--best-dark, #28633d));
+  --heat-good: light-dark(var(--good-light, color-mix(in srgb, color-mix(in srgb, var(--good) 70%, #000) 45%, transparent)), var(--good-dark, #1a482b));
+  --heat-amber: light-dark(var(--amber-light, color-mix(in srgb, var(--warning) 22%, transparent)), var(--amber-dark, #ca9a19));
+  --heat-red: light-dark(var(--red-light, color-mix(in srgb, var(--critical) 26%, transparent)), var(--red-dark, #952728));
+  --heat-best-ink: light-dark(var(--best-ink-light, var(--text-primary)), var(--best-ink-dark, var(--text-primary)));
+  --heat-good-ink: light-dark(var(--good-ink-light, var(--text-primary)), var(--good-ink-dark, var(--text-primary)));
+  --heat-amber-ink: light-dark(var(--amber-ink-light, var(--text-primary)), var(--amber-ink-dark, #111111));
+  --heat-red-ink: light-dark(var(--red-ink-light, var(--text-primary)), var(--red-ink-dark, #ffffff));
+}
+.heat-light { background: var(--heat-best); color: var(--heat-best-ink); }
+.heat-dark { background: var(--heat-good); color: var(--heat-good-ink); }
+/* strong colours in the dark theme, so they bring their own text colour, and a crown that shows on them */
+.heat-amber { background: var(--heat-amber); color: var(--heat-amber-ink); --gold: currentColor; --under: 85%; }
+.heat-red { background: var(--heat-red); color: var(--heat-red-ink); --under: 95%; }

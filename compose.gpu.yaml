@@ -1,0 +1,10 @@
+# Lets Bench Lab see an NVIDIA graphics card, to note its memory and power use during runs. See the README.
+services:
+  app:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu, utility]

@@ -1,0 +1,49 @@
+# docker compose up -d      then open http://localhost:8765
+name: benchlab
+
+services:
+  app:
+    build: .
+    image: benchlab
+    ports: ["127.0.0.1:8765:8765"]        # this computer only
+    environment:
+      BENCHLAB_MODEL_HOST: host.docker.internal      # model servers run on your computer, not in here
+      BENCHLAB_SANDBOX: /run/sandbox/socket
+      TZ: ${TZ:-}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - data:/data                         # settings, results, your own benchmarks, downloaded questions
+      - tools:/tools                       # downloaded languages and browser
+      - socket:/run/sandbox
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    restart: unless-stopped
+    depends_on: [sandbox]
+
+  # Runs the code that models write. No network, no settings, no results, nothing to write to but memory.
+  sandbox:
+    image: benchlab
+    pull_policy: never                     # built above, not downloaded
+    command: [benchlab, sandbox, --socket, /run/sandbox/socket]
+    user: "0:1000"                         # gives every program a user of its own, which only root can do
+    network_mode: none
+    volumes:
+      - tools:/tools:ro
+      - socket:/run/sandbox
+    read_only: true
+    tmpfs: ["/tmp:exec,mode=1777,size=4g"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 8g
+    pids_limit: 20000                      # above 16 programs at their limit of 1024, so clearing up always works
+    init: true
+    restart: unless-stopped
+
+volumes:
+  data:
+  tools:
+  socket:

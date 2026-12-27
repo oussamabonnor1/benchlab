@@ -1,0 +1,9 @@
+# Linux: use this computer's network directly, so model servers that only listen on localhost can be reached.
+services:
+  app:
+    command: [benchlab, serve, --host, 127.0.0.1]
+    network_mode: host
+    ports: !reset []
+    extra_hosts: !override ["host.docker.internal:127.0.0.1"]     # addresses saved before this file was used
+    environment:
+      BENCHLAB_MODEL_HOST: 127.0.0.1

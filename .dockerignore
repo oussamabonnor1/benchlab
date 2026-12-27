@@ -1,0 +1,9 @@
+# Only what the image needs: never your settings (API keys), results or downloads
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!LICENSES
+!benchlab
+**/__pycache__

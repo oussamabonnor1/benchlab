@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+.ruff_cache/
+.pytest_cache/
+
+# yours: settings (API keys), downloads, results, own benchmarks
+benchlab.toml*
+localbench.toml*
+.benchlab-*
+data/
+results/
+custom/
+.env

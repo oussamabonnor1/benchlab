@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- Three test tubes on a bench, filled like the bars of a chart.
+       The page's copy (<use href="logo.svg#logo">) takes its colours; on its own, the fallbacks apply. -->
+  <g id="logo">
+    <rect width="32" height="32" rx="8" style="fill: var(--accent, #2470dc)"/>
+    <g style="fill: var(--accent-ink, #ffffff)">
+      <g opacity=".36">
+        <path d="M7.2 5.6h4.4v13.6a2.2 2.2 0 0 1-4.4 0z"/>
+        <path d="M13.8 5.6h4.4v13.6a2.2 2.2 0 0 1-4.4 0z"/>
+        <path d="M20.4 5.6h4.4v13.6a2.2 2.2 0 0 1-4.4 0z"/>
+      </g>
+      <path d="M7.2 15.4h4.4v3.8a2.2 2.2 0 0 1-4.4 0z"/>
+      <path d="M13.8 11.9h4.4v7.3a2.2 2.2 0 0 1-4.4 0z"/>
+      <path d="M20.4 8.4h4.4v10.8a2.2 2.2 0 0 1-4.4 0z"/>
+      <rect x="6.4" y="4.4" width="6" height="1.7" rx=".85"/>
+      <rect x="13" y="4.4" width="6" height="1.7" rx=".85"/>
+      <rect x="19.6" y="4.4" width="6" height="1.7" rx=".85"/>
+      <rect x="5" y="22.9" width="22" height="2.6" rx="1.2"/>
+      <rect x="7.2" y="24.5" width="2.6" height="3.6" rx=".9"/>
+      <rect x="22.2" y="24.5" width="2.6" height="3.6" rx=".9"/>
+    </g>
+  </g>
+</svg>

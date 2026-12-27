@@ -1,0 +1,169 @@
+"""What every model server client has in common. Answers are streamed, so the time to the first word can be measured."""
+from __future__ import annotations
+
+import base64
+import logging
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import httpx
+
+from ..config import BackendConfig
+from ..core import Item, ModelResponse
+
+logger = logging.getLogger(__name__)
+_TEST_PICTURE = Path(__file__).parent.parent / "static" / "vision-check.png"
+# Generous: slow models with thinking on can take minutes for one answer.
+REQUEST_TIMEOUT = httpx.Timeout(connect=10, read=900, write=60, pool=60)
+# From WSL, a program that's off on Windows doesn't refuse: it just never answers. One that's on does so at once.
+HELLO = httpx.Timeout(10, connect=3)
+
+
+def tokens(x) -> int:
+    """A token count from a server. Anything that isn't one (a text, NaN, a huge number) counts as not given."""
+    return int(x) if isinstance(x, (int, float)) and 0 < x < 1e9 else 0
+
+
+def patient(seconds: float) -> httpx.Timeout:
+    """Time to answer, but not to be found: a server that's off should be noticed quickly."""
+    return httpx.Timeout(seconds, connect=10)
+
+
+@dataclass
+class ModelInfo:
+    id: str
+    backend: str
+    label: str = ""
+    params: str = ""
+    quant: str = ""
+    size_bytes: int = 0
+    loaded: bool = False
+    capabilities: list[str] = field(default_factory=list)
+    extra: dict = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class GenOptions:
+    thinking: str = "off"       # effort: off | low | medium | high (older runs: on | default)
+    thinking_budget: int = 4096  # extra tokens allowed for thinking at this effort
+    off_room: int = 0            # extra room at Off, for models that think anyway
+    native: dict | None = None   # reasoning fields for this model at this effort (None = plain on/off switch)
+    native_off: dict | None = None  # the same for Off (used when forcing an answer)
+    temperature: float = 0.0
+    seed: int = 1234
+
+
+class BackendError(RuntimeError):
+    pass
+
+
+@dataclass
+class Writing:
+    """An answer in progress. The lists grow as it comes in."""
+    messages: list[dict]
+    content: list[str]
+    reasoning: list[str]
+    ref: str = ""       # the server's own name for the request
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+
+class Backend:
+    kind = "base"
+
+    def __init__(self, cfg: BackendConfig):
+        self.cfg = cfg
+        self.base = cfg.base_url.rstrip("/")
+        headers = {"Authorization": f"Bearer {cfg.api_key}"} if cfg.api_key else {}
+        # trust_env: a proxy set for this computer would otherwise get the requests, and the API key with them
+        self.http = httpx.Client(timeout=REQUEST_TIMEOUT, headers=headers, trust_env=False)
+        self.writing: dict[int, Writing] = {}       # the answers being written, by thread
+
+    def close(self) -> None:
+        self.http.close()
+
+    def __enter__(self) -> Backend:
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.close()
+
+    # -- discovery -----------------------------------------------------------
+    def ping(self) -> dict:
+        raise NotImplementedError
+
+    def list_models(self, refresh: bool = False) -> list[ModelInfo]:
+        raise NotImplementedError
+
+    # -- lifecycle -----------------------------------------------------------
+    def prepare(self, model: str, log=print, context: int = 0, cancel=None) -> dict:
+        """Make sure `model` is loaded and warm. Returns info such as load time."""
+        t0 = time.time()
+        r = self.chat(model, Item(id="warmup", messages=[{"role": "user", "content": "Say OK."}], max_tokens=8),
+                      GenOptions(thinking="off"))
+        if r.error:
+            raise BackendError(f"Warm-up request failed: {r.error}")
+        return {"load_seconds": round(time.time() - t0, 2)}
+
+    def release(self, model: str) -> None:
+        pass
+
+    def memory_info(self, model: str) -> dict:
+        return {}
+
+    def reasoning_caps(self, model: str) -> dict:
+        """How the loaded model's thinking is controlled, if the server says (see effort.py)."""
+        return {}
+
+    def can_see(self, model: str) -> bool:
+        """Can the loaded model read pictures? Default: send it a small one and see whether the server takes it. Asked twice,
+        as a passing problem would cost the model its Vision score."""
+        ask = Item(id="see", messages=[{"role": "user", "content": "What colour is this? One word."}], max_tokens=8,
+                   images=[str(_TEST_PICTURE)])
+        for _ in range(2):
+            error = self.chat(model, ask, GenOptions(thinking="off")).error
+            if not error:
+                return True
+        if error.startswith("Connect"):      # the server is gone, which says nothing about the model
+            raise BackendError(error)
+        return False
+
+    def can_use_tools(self, model: str) -> bool:
+        """Ollama, for one, refuses every question that comes with tools when the model wasn't made for them."""
+        tool = {"type": "function", "function": {"name": "get_time", "description": "The time now",
+                                                 "parameters": {"type": "object", "properties": {}}}}
+        r = self.chat(model, Item(id="tools", messages=[{"role": "user", "content": "Say OK."}], max_tokens=8, tools=[tool]),
+                      GenOptions(thinking="off"))
+        return "tool" not in r.error.lower()
+
+    def live(self, have: str = "") -> dict:
+        """What the server says about this moment: speed, context, how busy the computer is. Nothing for most servers.
+        have: the id of the answer whose question the page already has (one can be a whole book)."""
+        return {}
+
+    # -- inference -----------------------------------------------------------
+    def chat(self, model: str, item: Item, opts: GenOptions) -> ModelResponse:
+        raise NotImplementedError
+
+    @staticmethod
+    def _budget(item: Item, opts: GenOptions) -> int:
+        if opts.thinking == "off":
+            return item.max_tokens + opts.off_room
+        return item.max_tokens + opts.thinking_budget
+
+
+def split_thinking(content: str, reasoning: str) -> tuple[str, str]:
+    """(answer, thinking). Some servers leave the thinking in the answer, often without its opening tag."""
+    before, tag, after = content.partition("</think>")
+    if tag:
+        return after, reasoning + before.replace("<think>", "")
+    before, _, after = content.partition("<think>")       # cut off while thinking
+    return before, reasoning + after
+
+
+def b64(path: str) -> str:
+    return base64.b64encode(Path(path).read_bytes()).decode()

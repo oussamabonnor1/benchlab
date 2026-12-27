@@ -1,0 +1,80 @@
+// "Right now" on the Live page: Unsloth Studio's own live numbers. Other servers don't have them, so there it stays away.
+import { $, api, backendKind } from "./core.js";
+import { fillText } from "./code.js";
+
+const LONG = 60;      // speeds kept for the line, about a minute and a half
+let speeds = [], of = "", shown = "", asking = false;
+const n = (x) => Math.round(x).toLocaleString("en-US"), known = (x) => x != null;
+const sum = (list, key) => (list.some((x) => known(x[key])) ? list.reduce((a, x) => a + (x[key] || 0), 0) : null);
+
+export async function showNow(state) {
+  const box = $("#lv-now"), ours = state && !state.finished && backendKind(state.backend) === "unsloth";
+  if (!ours) return box.classList.add("hidden");
+  if (asking) return;      // Studio is slow to answer: the rest of the page doesn't wait for it
+  asking = true;
+  const now = await api(`/api/live?have=${shown}`).catch(() => ({}));
+  asking = false;
+  box.classList.toggle("hidden", !now.computer);
+  if (now.computer) render(state, now);
+}
+
+function doing(state, answers) {
+  if (state.phase.startsWith("loading")) return "loading the model";
+  if (state.phase !== "running") return state.phase;
+  if (!answers.length) return "checking the answer";
+  const busy = answers.filter((a) => a.text || a.thought), many = answers.length > 1 ? `${answers.length} answers at once · ` : "";
+  if (!busy.length) {
+    const read = sum(answers, "read");
+    return `${many}reading the question${read ? ` · ${n(read)} tokens` : ""}`;
+  }
+  const tokens = sum(busy, "tokens");
+  return `${many}${busy.every((a) => !a.text) ? "thinking" : "writing"}${tokens ? ` · ${n(tokens)} tokens` : ""}`;
+}
+
+const tile = (name, value, share, ...lines) => `<div><span class="now-l">${name}</span><b class="now-v">${value}</b>${
+  known(share) ? `<div class="now-bar"><i style="width:${Math.min(100, Math.round(share))}%"></i></div>` : ""}<span class="now-l">${lines.filter(Boolean).join("<br>")}</span></div>`;
+const usage = (name, share, ...lines) => (known(share) ? tile(name, `${Math.round(share)}%`, share, ...lines) : "");
+const gb = (x) => x.toFixed(1).replace(".0", "");
+
+// While nothing is being written, between two answers for example, the line rests on zero
+function line() {
+  const top = Math.max(...speeds, 1) * 1.15, step = 160 / (Math.max(speeds.length, 20) - 1);
+  const d = speeds.map((v, i) => `${(i * step).toFixed(1)} ${(31 - ((v || 0) / top) * 30).toFixed(1)}`).join("L");
+  return `<svg class="now-line" viewBox="0 0 160 32" preserveAspectRatio="none" aria-hidden="true"><path class="zero" d="M0 31H160"/><path d="M${d}"/></svg>`;
+}
+
+function render(state, { answers, computer: c, on_gpu: onGpu }) {
+  const about = `${state.run_id} ${state.model}`, speed = sum(answers, "speed"), first = answers[0];
+  if (of !== about) [of, speeds] = [about, []];
+  speeds = [...speeds, speed].slice(-LONG);
+  const used = first && known(first.read) ? first.read + (first.tokens || 0) : null;
+  $("#now-doing").textContent = doing(state, answers);
+  $("#now-tiles").innerHTML = `<div><span class="now-l">Speed</span><b class="now-v">${known(speed) ? `${speed.toFixed(1)} tok/s` : "–"}</b>${line()}</div>`
+    + (first?.context ? tile("Context", known(used) ? `${Math.round((100 * used) / first.context)}%` : "–", known(used) ? (100 * used) / first.context : 0,
+      `${known(used) ? n(used) : "–"} of ${n(first.context)}`) : tile("Context", "–", 0))
+    + usage("Graphics card", c.gpu, known(c.vram_used) && known(c.vram) && `${gb(c.vram_used)} of ${gb(c.vram)} GB`,
+      [known(c.watts) && `${Math.round(c.watts)} W`, known(c.degrees) && `${Math.round(c.degrees)} °C`].filter(Boolean).join(" · "))
+    + usage("Processor", c.cpu, known(c.threads) && `${n(c.threads)} threads`)
+    + usage("Memory", known(c.ram_used) && c.ram ? (100 * c.ram_used) / c.ram : null, known(c.ram_used) && c.ram && `${gb(c.ram_used)} of ${gb(c.ram)} GB`);
+  const share = known(onGpu) ? Math.round(100 * onGpu) : null;
+  $("#now-where").textContent = share == null ? "" : share === 100 ? "All of the model is on the graphics card"
+    : `Model: ${share}% on the graphics card, ${100 - share}% in memory`;
+  // Without one the last answer stays in view, while it's being checked. Before the first question the model gets a small test
+  // (can it read pictures?), which isn't one of the questions.
+  if (first && state.phase === "running") read(first);
+}
+
+// The whole question and the whole answer so far. The answer follows its last line, unless you scrolled up to read.
+function read({ id, question, pictures, text, thought }) {
+  const q = $("#now-q"), a = $("#now-a"), end = a.scrollTop + a.clientHeight >= a.scrollHeight - 20;
+  if (question != null) {
+    fillText(q.children[1], question);
+    q.children[0].replaceChildren(...(pictures || []).map((src) => Object.assign(new Image(), { src, alt: "The picture this question is about" })));
+  }
+  const fresh = id !== shown;
+  shown = id;
+  fillText(a.children[0], thought);
+  fillText(a.children[1], text);
+  if (fresh) q.scrollTop = 0;
+  if (fresh || end) a.scrollTop = a.scrollHeight;
+}
