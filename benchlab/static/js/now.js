@@ -36,6 +36,7 @@ const tile = (name, value, share, ...lines) => `<div><span class="now-l">${name}
   known(share) ? `<div class="now-bar"><i style="width:${Math.min(100, Math.round(share))}%"></i></div>` : ""}<span class="now-l">${lines.filter(Boolean).join("<br>")}</span></div>`;
 const usage = (name, share, ...lines) => (known(share) ? tile(name, `${Math.round(share)}%`, share, ...lines) : "");
 const gb = (x) => x.toFixed(1).replace(".0", "");
+const full = (name, used, all) => (known(used) && all ? usage(name, (100 * used) / all, `${gb(used)} of ${gb(all)} GB`) : "");
 
 // While nothing is being written, between two answers for example, the line rests on zero
 function line() {
@@ -54,10 +55,9 @@ function render(state, { answers, computer: c, on_gpu: onGpu, guessed }) {
   $("#now-tiles").innerHTML = `<div><span class="now-l">Speed</span><b class="now-v">${known(speed) ? `${ab}${speed.toFixed(1)} tok/s` : "–"}</b>${line()}</div>`
     + (first?.context ? tile("Context", known(used) ? `${Math.round((100 * used) / first.context)}%` : "–", known(used) ? (100 * used) / first.context : 0,
       `${known(used) ? ab + n(used) : "–"} of ${n(first.context)}`) : tile("Context", "–", 0))
-    + usage("Graphics card", c.gpu, known(c.vram_used) && known(c.vram) && `${gb(c.vram_used)} of ${gb(c.vram)} GB`,
-      [known(c.watts) && `${Math.round(c.watts)} W`, known(c.degrees) && `${Math.round(c.degrees)} °C`].filter(Boolean).join(" · "))
     + usage("Processor", c.cpu, known(c.threads) && `${n(c.threads)} threads`)
-    + usage("Memory", known(c.ram_used) && c.ram ? (100 * c.ram_used) / c.ram : null, known(c.ram_used) && c.ram && `${gb(c.ram_used)} of ${gb(c.ram)} GB`);
+    + usage("Graphics card", c.gpu, [known(c.watts) && `${Math.round(c.watts)} W`, known(c.degrees) && `${Math.round(c.degrees)} °C`].filter(Boolean).join(" · "))
+    + full("Graphics memory", c.vram_used, c.vram) + full("Memory", c.ram_used, c.ram);
   const share = known(onGpu) ? Math.round(100 * onGpu) : null;
   $("#now-where").textContent = share == null ? "" : share === 100 ? "All of the model is on the graphics card"
     : `Model: ${share}% on the graphics card, ${100 - share}% in memory`;

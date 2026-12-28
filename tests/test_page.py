@@ -1201,6 +1201,11 @@ def test_live_numbers(page, results):
     for text in ("26.5 tok/s", "25%", "3,639 of 14,696", "7.3 of 8 GB", "28 W · 43 °C", "57%", "70%", "writing · 1,110 tokens",
                  "15% on the graphics card, 85% in memory", CODE):
         expect(box).to_contain_text(text)
+    tiles = page.locator("#now-tiles > div")                        # every bar is as full as the number above it says
+    bars = tiles.evaluate_all("(all) => all.slice(1).map((x) => [x.children[0], x.querySelector('.now-v'), x.querySelector('i')])"
+                              ".map(([name, value, bar]) => [name.textContent, value.textContent, bar.style.width])")
+    assert bars == [[name, f"{x}%", f"{x}%"] for name, x in (
+        ("Context", 25), ("Processor", 57), ("Graphics card", 38), ("Graphics memory", 91), ("Memory", 70))]
     check(page)
     now["guessed"] = True                                           # counted by Bench Lab, not said by the server
     for text in ("~26.5 tok/s", "~3,639 of 14,696", "writing · ~1,110 tokens"):

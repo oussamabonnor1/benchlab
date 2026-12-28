@@ -941,7 +941,7 @@ mtable.lines mtd { text-align: left; } mtable.lines mtd:first-child:not(:last-ch
 .c-name { color: light-dark(#1d5fc4, #82b1ff); }
 
 /* live: right now */
-#now-tiles { display: grid; grid-template-columns: 1.35fr repeat(4, 1fr); gap: 20px; min-height: 92px; }
+#now-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px 20px; min-height: 92px; }
 @media (max-width: 700px) { #now-tiles { grid-template-columns: 1fr 1fr; } }
 .now-l { font-size: var(--text-s); color: var(--text-secondary); line-height: 1.5; }
 .now-v { display: block; font-size: var(--text-l); font-variant-numeric: tabular-nums; white-space: nowrap; }
