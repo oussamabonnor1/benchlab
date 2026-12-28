@@ -8,12 +8,18 @@ import time
 import httpx
 
 from ..core import Item, ModelResponse
-from .base import HELLO, Backend, GenOptions, ModelInfo, Writing, b64, patient, split_thinking, tokens
+from ..effort import BUDGETS
+from .base import HELLO, Backend, BackendError, GenOptions, ModelInfo, Writing, b64, patient, split_thinking, tokens
 
 
 class OpenAIBackend(Backend):
     kind = "openai"
     chat_path = "/v1/chat/completions"
+    # Asking for more or less thinking isn't standard: some servers want the first field, some the second, and some refuse a
+    # question with a field they don't know. The first set that this server takes is used from then on.
+    thinking_fields: tuple[tuple[str, ...], ...] = (("reasoning_effort", "chat_template_kwargs"), ("chat_template_kwargs",),
+                                                    ("reasoning_effort",), ())
+    server_ids: dict[str, str] | None = None        # {name here: id on the server}, once it was asked
 
     def ping(self) -> dict:
         r = self.http.get(self.base + "/v1/models", timeout=HELLO)
@@ -23,18 +29,37 @@ class OpenAIBackend(Backend):
     def list_models(self, refresh: bool = False) -> list[ModelInfo]:
         r = self.http.get(self.base + "/v1/models", timeout=patient(180))
         self.check(r)
-        out = []
-        for m in r.json().get("data", []):
-            out.append(ModelInfo(id=m["id"], backend=self.cfg.name, label=m.get("id"),
-                                 loaded=bool(m.get("loaded", False)), extra=m))
-        return out
+        listed = r.json().get("data", [])
+        names = [self.name_of(m) for m in listed]
+        names = [name if names.count(name) == 1 else m["id"] for name, m in zip(names, listed, strict=True)]
+        self.server_ids = {name: m["id"] for name, m in zip(names, listed, strict=True)}
+        return [ModelInfo(id=name, backend=self.cfg.name, label=name, loaded=bool(m.get("loaded", False)), extra=m)
+                for name, m in zip(names, listed, strict=True)]
+
+    def name_of(self, m: dict) -> str:
+        """What a model is called here. Some servers use a short id ("q2_0") and send the real name along with it.
+        An id with its publisher ("qwen/qwen3-8b") says the most, so that one stays."""
+        meta = m.get("meta") if isinstance(m.get("meta"), dict) else {}
+        for name in () if "/" in m["id"] else (m.get("name"), m.get("display_name"), meta.get("label"), meta.get("name")):
+            if isinstance(name, str) and name.strip():
+                return " ".join(name.split())[:120]
+        return m["id"]
+
+    def server_id(self, model: str) -> str:
+        """What the server calls it."""
+        if self.server_ids is None:
+            try:
+                self.list_models()
+            except (httpx.HTTPError, BackendError, ValueError):
+                return model        # the question itself will show what's wrong
+        return self.server_ids.get(model, model)
 
     def _extra_body(self, item: Item, opts: GenOptions) -> dict:
         return {}
 
     def chat(self, model: str, item: Item, opts: GenOptions) -> ModelResponse:
         body = {
-            "model": model,
+            "model": self.server_id(model),
             "messages": _with_pictures(item),
             "stream": True,
             "stream_options": {"include_usage": True},
@@ -46,7 +71,20 @@ class OpenAIBackend(Backend):
             body["tools"] = item.tools
             body["tool_choice"] = "auto"
         body.update(self._extra_body(item, opts))
-        return self._stream(body)
+        if opts.thinking == "default":
+            return self._stream(body)
+        off = opts.thinking == "off"
+        ask = {"reasoning_effort": "none" if off else opts.thinking if opts.thinking in BUDGETS else "medium",
+               "chat_template_kwargs": {"enable_thinking": not off}}
+        refusal = None
+        for fields in self.thinking_fields:
+            resp = self._stream({**body, **{k: ask[k] for k in fields}})
+            if not resp.error:
+                self.thinking_fields = (fields,)
+            if not resp.error.startswith(("HTTP 400", "HTTP 422")):
+                return resp
+            refusal = refusal or resp
+        return refusal      # whatever is asked: it's about the question itself
 
     def _stream(self, body: dict) -> ModelResponse:
         resp = ModelResponse()

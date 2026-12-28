@@ -459,6 +459,25 @@ def test_start_waits_for_the_server(page):
     assert not page.problems
 
 
+def test_adding_a_server_ends_when_it_connects(page, app):
+    page.goto("/#/settings")
+    page.click("#srv-add")
+    save = page.locator("#sv-save")
+    page.fill("#sv-name", "mine")
+    page.fill("#sv-url", "http://127.0.0.1:9")
+    save.click()
+    expect(page.locator("#sv-result")).to_contain_text("Saved, but not connected: mine is offline.", timeout=20000)
+    expect(save).to_have_text("Try again")                  # it stays, to put it right
+    expect(page.locator("#sv-cancel")).to_have_text("Close")
+    page.fill("#sv-url", app.state.shared.settings.backends[0].base_url)
+    save.click()
+    expect(page.locator("dialog[open]")).to_have_count(0)                           # nothing left to do, so it closes
+    expect(page.locator("#toast")).to_have_text("mine is connected · 1 model")
+    expect(page.locator("#srv-list")).to_contain_text("mine")
+    assert [b.name for b in app.state.shared.settings.backends] == ["local", "mine"]
+    assert page.problems == []
+
+
 def test_new_run_asks_for_a_missing_key(page):
     page.goto("/")
     api, saved, what = "**/api/backends/local", [], "missing"

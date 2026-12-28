@@ -94,7 +94,7 @@ function setEffort(e, quiet) {
   });
   $("#nr-eff-note").innerHTML = run.effort === "off"
     ? ""
-    : `Up to <b>${CFG.effort.budgets[run.effort].toLocaleString()}</b> thinking tokens per question.${backendKind(run.backend) === "openai" ? " This server decides itself whether a model thinks: set that there too." : ""}
+    : `Up to <b>${CFG.effort.budgets[run.effort].toLocaleString()}</b> thinking tokens per question.
        <a href="#" data-goto="settings" data-section="set-effort">Change</a>`;
   renderNoThinking();
   if (!quiet) updatePlan();
@@ -183,7 +183,7 @@ async function loadModels(refresh = false) {
     localStorage.setItem(cacheStore, JSON.stringify({ models: st.models }));
     showModels(st.models);
     run.selected = new Set(picked());      // a copied run, or last time's list, can have models this server can't run now
-    status.innerHTML = `<span class="status done">● connected</span> ${st.models.length} models${refresh ? " · refreshed" : ""}`;
+    status.innerHTML = `<span class="status done">● connected</span> ${plural(st.models.length, "model")}${refresh ? " · refreshed" : ""}`;
     return;
   }
   if (st.key) return askForKey(st.key);

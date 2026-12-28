@@ -318,6 +318,14 @@ class UnslothBackend(OpenAIBackend):
                 self._models_cache = []
         return self._models_cache
 
+    thinking_fields = ((),)         # Studio says itself how to ask: see _extra_body and effort.py
+
+    def name_of(self, m: dict) -> str:
+        return m["id"]
+
+    def server_id(self, model: str) -> str:
+        return model
+
     def _extra_body(self, item: Item, opts: GenOptions) -> dict:
         # Studio has tools of its own (Python, a terminal, web search) that run as you. `unsloth run` hands them to every model
         # unless a request says no.

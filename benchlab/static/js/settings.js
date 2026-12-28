@@ -1,5 +1,5 @@
 // The Settings page: servers, profiles, thinking caps, colours, your benchmarks, this computer, languages, appearance, files.
-import { $, $$, api, backendUrl, CFG, effLabel, effLevels, esc, oneLine, profileLabel, profileTime, profileTotal, readStore, reloadConfig } from "./core.js";
+import { $, $$, api, backendUrl, CFG, effLabel, effLevels, esc, oneLine, plural, profileLabel, profileTime, profileTotal, readStore, reloadConfig } from "./core.js";
 import { closeDrawer, effMark, icon, ICONS, inputSaved, openDrawer, options, profileMark, questionInputs, tip, toast } from "./ui.js";
 import { serverLogo } from "./logos.js";
 import { newBenchmark, openBenchmark, unreadable } from "./benchmarks.js";
@@ -49,7 +49,7 @@ function renderServers() {
   }));
   $$("#srv-list .srv-status").forEach(async (td) => {
     const st = await serverStatus(td.dataset.s);
-    td.innerHTML = st.ok ? `<span class="status done">● connected</span> <span class="muted small">${st.models.length} models</span>`
+    td.innerHTML = st.ok ? `<span class="status done">● connected</span> <span class="muted small">${plural(st.models.length, "model")}</span>`
       : `<span class="status failed" title="${esc(st.error)}">● ${esc(oneLine(st.error, 50))}</span>`;
   });
 }
@@ -58,7 +58,7 @@ function renderServers() {
 function openServerForm(server) {
   const b = server || { name: "", kind: "openai", base_url: onThisComputer(1234), enabled: true, has_key: false };
   openDrawer(`<h1>${server ? `Edit “${esc(b.name)}”` : "Add a server"}</h1>
-    ${server ? "" : `<p class="muted">Pick what you're running; you can change the details below.</p><div class="chips presets">${PRESETS.map((p, i) => `<button class="chip" data-p="${i}">${serverLogo(p)}${esc(p.label)}</button>`).join("")}</div>`}
+    ${server ? "" : `<div class="presets"><p class="muted">Pick what you're running; you can change the details below.</p><div class="chips">${PRESETS.map((p, i) => `<button class="chip" data-p="${i}">${serverLogo(p)}${esc(p.label)}</button>`).join("")}</div></div>`}
     <div class="form">
       <label class="field">Name <span class="muted">(how it appears in New run)</span><input id="sv-name" value="${esc(b.name)}" ${server ? "disabled" : ""} placeholder="e.g. lmstudio"></label>
       <label class="field">Type<select id="sv-kind">${options(Object.entries(KINDS), b.kind)}</select></label>
@@ -81,7 +81,8 @@ function openServerForm(server) {
   };
   $("#sv-kind").onchange = kindChanged;
   kindChanged();
-  const nameTaken = (name) => !server && CFG.backends.some((x) => x.name === name);
+  let added = !!server;
+  const nameTaken = (name) => !added && CFG.backends.some((x) => x.name === name);
   $$(".presets .chip").forEach((c) => (c.onclick = () => {
     const p = PRESETS[+c.dataset.p];
     $$(".presets .chip").forEach((x) => x.classList.toggle("active", x === c));
@@ -91,21 +92,30 @@ function openServerForm(server) {
     $("#sv-url").focus();
   }));
   $("#sv-cancel").onclick = closeDrawer;
-  $("#sv-save").onclick = async () => {
-    const name = $("#sv-name").value.trim(), res = $("#sv-result");
+  $("#sv-save").onclick = async (e) => {
+    const name = $("#sv-name").value.trim(), res = $("#sv-result"), button = e.currentTarget;
     if (nameTaken(name)) { res.innerHTML = '<span class="bad">That name is taken.</span>'; return; }
     let saved;
+    button.disabled = true;
     try {
       saved = await api(backendUrl(name), { method: "PUT", body: { kind: $("#sv-kind").value, base_url: $("#sv-url").value,
         api_key: $("#sv-key").value, clear_key: $("#sv-clear")?.checked, enabled: $("#sv-enabled").checked, load_timeout: +$("#sv-timeout").value, hardware: readHardware("#sv-hw") } });
-    } catch (e) { res.innerHTML = `<span class="bad">${esc(e.message)}</span>`; return; }
+    } catch (e) { res.innerHTML = `<span class="bad">${esc(e.message)}</span>`; button.disabled = false; return; }
     inputSaved();
-    res.innerHTML = '<span class="spinner sm"></span> saved - testing the connection…';
+    added = $("#sv-name").disabled = true;
+    $(".presets")?.remove();
+    res.innerHTML = '<span class="spinner sm"></span> Testing the connection…';
     await reloadConfig();
     renderServers();
     const st = await serverStatus(name);
-    res.innerHTML = st.ok ? `<span class="status done">● connected · ${st.models.length} models</span>` : `<span class="status failed">● saved, but: ${esc(st.error)}</span>`;
+    if (!button.isConnected) return;        // closed meanwhile
+    if (st.ok) { closeDrawer(); toast(`${name} is connected · ${plural(st.models.length, "model")}`); return; }
+    // Saved, but it doesn't work yet: stay here to put it right
+    res.innerHTML = `<span class="status failed">● Saved, but not connected: ${esc(st.error)}</span>`;
     if (saved.key_removed) res.innerHTML += "<br>The address changed, so the saved API key was removed. Enter it again if this server needs one.";
+    button.disabled = false;
+    button.innerHTML = `${ICONS.rerun}Try again`;
+    $("#sv-cancel").innerHTML = `${ICONS.cross}Close`;
   };
 }
 

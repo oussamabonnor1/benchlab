@@ -306,3 +306,88 @@ def test_nothing_live_once_the_run_has_closed_the_server():
     with UnslothBackend(BackendConfig("x", "unsloth", "http://127.0.0.1:9", api_key="secret")) as backend:
         pass
     assert backend.live() == {}
+
+
+@pytest.fixture
+def picky_server():
+    """Refuses questions with a field it doesn't know, and long ones. Keeps what it was asked."""
+    class Picky(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({"data": self.server.models}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.server.model = asked["model"]
+            self.server.asked.append({k: asked[k] for k in ("reasoning_effort", "chat_template_kwargs") if k in asked})
+            refuse = self.server.unknown & set(asked) or "long" in asked["messages"][0]["content"]
+            body = b"no such field" if refuse else sse(WORD, END).encode()
+            self.send_response(self.server.refusal if refuse else 200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Picky)
+    server.asked, server.unknown, server.refusal, server.models = [], set(), 400, []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with make_backend(BackendConfig("x", "openai", f"http://127.0.0.1:{server.server_port}")) as server.backend:
+        yield server
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("thinking, sent", [
+    ("off", {"reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": False}}),
+    ("low", {"reasoning_effort": "low", "chat_template_kwargs": {"enable_thinking": True}}),
+    ("high", {"reasoning_effort": "high", "chat_template_kwargs": {"enable_thinking": True}}),
+    ("default", {})])
+def test_an_openai_server_is_told_how_much_to_think(picky_server, thinking, sent):
+    assert picky_server.backend.chat("m", QUESTION, GenOptions(thinking=thinking)).content == "42"
+    assert picky_server.asked == [sent]
+
+
+@pytest.mark.parametrize("unknown, refusal, works", [
+    ({"reasoning_effort"}, 422, {"chat_template_kwargs": {"enable_thinking": False}}),
+    ({"chat_template_kwargs"}, 400, {"reasoning_effort": "none"}), ({"reasoning_effort", "chat_template_kwargs"}, 400, {})])
+def test_a_server_that_refuses_a_thinking_field_is_asked_without_it(picky_server, unknown, refusal, works):
+    picky_server.unknown, picky_server.refusal = unknown, refusal
+    for _ in range(2):
+        assert picky_server.backend.chat("m", QUESTION, GenOptions(thinking="off")).content == "42"
+    assert picky_server.asked[-2:] == [works, works]        # found out once, and remembered
+
+
+def test_a_refused_question_does_not_turn_the_thinking_setting_off(picky_server):
+    long = Item(id="l", messages=[{"role": "user", "content": "too long"}])
+    assert picky_server.backend.chat("m", long, GenOptions(thinking="off")).error.startswith("HTTP 400")
+    assert picky_server.backend.chat("m", QUESTION, GenOptions(thinking="off")).content == "42"
+    assert picky_server.asked[-1]["reasoning_effort"] == "none"
+    n = len(picky_server.asked)
+    assert picky_server.backend.chat("m", long, GenOptions(thinking="off")).error
+    assert len(picky_server.asked) == n + 1                 # by now it's clear that the fields aren't the problem
+
+
+STRATA = {"id": "q2_0", "object": "model", "meta": {"label": "Qwen3.8-Flash-Next Q2_0", "n_ctx": 131072}}
+
+
+@pytest.mark.parametrize("listed, names", [
+    ([STRATA], ["Qwen3.8-Flash-Next Q2_0"]),
+    ([{"id": "big", "name": " Qwen 3\n8B "}, {"id": "c", "display_name": "Claude"}], ["Qwen 3 8B", "Claude"]),
+    ([{"id": "qwen/qwen3-8b", "name": "Qwen: Qwen3 8B"}], ["qwen/qwen3-8b"]),               # its id says more
+    ([{"id": "a", "name": "Same"}, {"id": "b", "name": "Same"}], ["a", "b"]),               # or they'd be mixed up
+    ([{"id": "a", "name": ["odd"], "meta": "odd"}, {"id": "b", "name": ""}], ["a", "b"])])
+def test_models_go_by_their_real_name(picky_server, listed, names):
+    picky_server.models = listed
+    assert [m.id for m in picky_server.backend.list_models()] == names
+
+
+def test_the_server_is_asked_with_its_own_id(picky_server):
+    picky_server.models = [STRATA]
+    for name in ("Qwen3.8-Flash-Next Q2_0", "q2_0"):          # by its id too: runs from before, or typed in a terminal
+        assert picky_server.backend.chat(name, QUESTION, GenOptions(thinking="off")).content == "42"
+        assert picky_server.model == "q2_0"
