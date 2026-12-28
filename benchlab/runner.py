@@ -24,7 +24,7 @@ from . import (
 )
 from .backends import Backend, BackendError, GenOptions, make_backend, trouble
 from .config import Settings
-from .core import REGISTRY, Grade, Item, ModelResponse, RunContext, duration, strip_thinking, whole
+from .core import REGISTRY, Grade, Item, ModelResponse, RunContext, duration, states_answer, strip_thinking, whole
 from .db import DB
 from .effort import budget_for, native_request, off_room
 from .profiles import PROFILES, resolve_counts
@@ -86,8 +86,15 @@ def _tidy(resp: ModelResponse) -> ModelResponse:
                                reasoning=re.sub(r"\s{1000,}", shorter, resp.reasoning))
 
 
+def _no_final_line(it: Item, resp: ModelResponse) -> bool:
+    """Ran out of room while working it out in the answer itself, before the final "ANSWER: ..." line it was asked for."""
+    asked = str(it.messages[-1]["content"])
+    return resp.finish_reason == "length" and bool(re.search(r"final line\b.*ANSWER:", asked, re.S)) \
+        and not states_answer(strip_thinking(resp.content))
+
+
 def _force_answer(backend, model: str, it: Item, first: ModelResponse, opts: GenOptions) -> ModelResponse:
-    tail = first.reasoning[-6000:]
+    tail = (strip_thinking(first.content) or first.reasoning)[-6000:]
     msgs = [
         *it.messages,
         {"role": "assistant", "content": f"(My reasoning so far, cut off because I ran out of thinking budget:)\n...{tail}"},
@@ -427,7 +434,8 @@ class Runner:
     def _answer(self, backend: Backend, model: str, b, it: Item, opts: GenOptions,
                 ctx: RunContext) -> tuple[ModelResponse, Grade]:
         resp = _whole(backend.chat(model, it, opts))
-        forced = bool(not resp.error and resp.reasoning and not resp.tool_calls and not strip_thinking(resp.content))
+        said = strip_thinking(resp.content)
+        forced = not resp.error and not resp.tool_calls and (_no_final_line(it, resp) if said else bool(resp.reasoning))
         if forced:
             # Ran out of room while thinking (at any level, including Off for models that think anyway).
             # "Budget forcing" (Muennighoff et al. 2025, s1): hand back the reasoning so far and ask for the
@@ -444,7 +452,8 @@ class Runner:
         if resp.error:
             g = Grade(0.0, f"error: {resp.error[:300]}")
         if forced:
-            g.detail = "[thinking budget ran out - answer forced] " + g.detail
+            g.detail = f"[{'room' if said else 'thinking budget'} ran out - answer forced] " + g.detail
+            resp.content = f"{said}\n\n[Out of room: asked for the final answer]\n\n{resp.content}" if said else resp.content
         g.detail, g.extracted = whole(g.detail), whole(g.extracted)
         return resp, g
 

@@ -120,7 +120,8 @@ Some models think even at Off. They get the Low allowance, so they aren't cut of
 shows *Min* instead of *Off* for them, since that score includes thinking.
 
 If a model uses its whole allowance without answering, Bench Lab hands back the reasoning so far and asks for the final
-answer ("budget forcing", from the s1 paper). Those answers are marked *thinking budget ran out*.
+answer ("budget forcing", from the s1 paper). Those answers are marked *thinking budget ran out*. The same goes for a
+model that works everything out in its answer and runs out of room before its final line: *room ran out*.
 
 ## Speed
 

@@ -16,10 +16,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from benchlab import cli, config, limits, scheduler
-from benchlab.backends import trouble
+from benchlab.backends import GenOptions, trouble
 from benchlab.benchmarks.established import _BFCL_KINDS, BFCL
 from benchlab.config import BackendConfig
-from benchlab.core import REGISTRY, ModelResponse
+from benchlab.core import ANSWER_INSTRUCTION, REGISTRY, Item, ModelResponse
 from benchlab.db import DB
 from benchlab.hardware import GpuSampler
 from benchlab.report import run_report
@@ -608,6 +608,43 @@ def test_asking_for_a_final_answer_offers_the_tools_again(client, model_server, 
     run(client, benchmarks=["bfcl"], overrides={"bfcl": 2})
     asked = [m for m in model_server.asked if "Say OK" not in str(m["messages"])]
     assert len(asked) == 4 and all(m.get("tools") for m in asked)
+
+
+class Talker:
+    """A model that gives these answers in turn, as (text, why it stopped)."""
+
+    def __init__(self, *answers):
+        self.answers, self.asked = list(answers), []
+
+    def chat(self, model, item, opts):
+        self.asked.append(item.messages)
+        text, why = self.answers.pop(0)
+        return ModelResponse(content=text, finish_reason=why, completion_tokens=100, total_time=1.0, ttft=0.1)
+
+
+@pytest.mark.parametrize("answers, times, score", [
+    ([("So it's Monday. **Wait**, let me recount", "length"), ("ANSWER: Thursday", "stop")], 2, 1),
+    ([("So it's Monday. **Wait**, let me recount", "length"), ("Thursday", "stop")], 2, 1),
+    ([("So it's Monday. Let me recount", "length"), ("Hmm, let me see", "length")], 2, 0),    # only asked once more
+    ([("ANSWER: Thursday\n\nLet me check that", "length")], 1, 1),
+    ([("It's a Thursday", "stop")], 1, None)])
+def test_out_of_room_in_the_answer_itself_still_gets_a_final_answer(settings, tmp_path, answers, times, score):
+    bench, talker = REGISTRY["calendar"], Talker(*answers)
+    item = Item(id="1", messages=[{"role": "user", "content": f"What day was it?\n{ANSWER_INSTRUCTION} (just the weekday)"}],
+                expected="Thursday", max_tokens=1024)
+    resp, g = Runner(settings, DB(tmp_path / "x.sqlite"))._answer(talker, "m", bench, item, GenOptions(thinking="off"), None)
+    assert len(talker.asked) == times and score in (None, g.score)
+    assert ("room ran out" in g.detail) == (times == 2)
+    if times == 2:
+        assert "recount" in talker.asked[1][1]["content"] and "recount" in resp.content and resp.completion_tokens == 200
+
+
+def test_only_questions_with_a_final_line_are_asked_again(settings, tmp_path):
+    talker = Talker(("def f():\n    return", "length"))
+    item = Item(id="1", messages=[{"role": "user", "content": "What day was it?"}], expected="Thursday", max_tokens=1024)
+    runner = Runner(settings, DB(tmp_path / "x.sqlite"))
+    _, g = runner._answer(talker, "m", REGISTRY["calendar"], item, GenOptions(thinking="off"), None)
+    assert len(talker.asked) == 1 and "ran out" not in g.detail
 
 
 @pytest.mark.parametrize("address", ["localhost:1234", "http://localhost:12x", "http://[::1", "ftp://x", "http://"])
