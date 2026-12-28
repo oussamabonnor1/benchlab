@@ -6,6 +6,7 @@ import logging
 import os
 import platform
 import re
+import shutil
 import socket
 import subprocess
 import threading
@@ -180,3 +181,93 @@ class GpuSampler:
                 "gpu_peak_mem_mb": max(memory),
                 "gpu_avg_util": round(sum(load) / len(load), 1), "gpu_avg_power_w": round(sum(power) / len(power), 1),
                 "gpu_energy_wh": round(sum(power) / len(power) * hours, 2)}
+
+
+# One reading every 2 seconds. It ends by itself, so that none is left behind when Bench Lab stops.
+_ASK_WINDOWS = """$threads = [Environment]::ProcessorCount
+foreach ($i in 1..30) {
+  $os = Get-CimInstance Win32_OperatingSystem
+  $cpu = (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime
+  [Console]::WriteLine("$cpu $threads $($os.TotalVisibleMemorySize) $($os.FreePhysicalMemory)")
+  Start-Sleep 2
+}"""
+
+
+class Usage:
+    """How busy this computer is right now, for the Live page. What can't be found out is None."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._times: tuple[int, int] | None = None                  # processor time so far: (idle, all)
+        self._windows: subprocess.Popen | None = None
+        self._said: tuple[float, list[float]] | None = None         # when, and what Windows answered last
+        self._no_windows = False
+
+    def read(self) -> dict:
+        with self._lock:
+            system = _system()
+            if system == "Windows (WSL)":           # here we only see the virtual machine, and models often run outside it
+                found = self._from_windows()
+            elif system in ("Windows (Docker)", "macOS (Docker)"):
+                found = {}
+            else:
+                found = self._from_linux()
+        keys = ("cpu", "threads", "ram_used", "ram", "gpu", "vram_used", "vram", "watts", "degrees")
+        return dict.fromkeys(keys) | found | _cards()
+
+    def _from_linux(self) -> dict:
+        found = {}
+        times = [int(x) for x in _read("/proc/stat").partition("\n")[0].split()[1:9]]
+        if len(times) == 8:
+            before, self._times = self._times, (times[3] + times[4], sum(times))
+            if before and self._times[1] > before[1]:
+                idle, total = (now - then for now, then in zip(self._times, before, strict=True))
+                found |= {"cpu": min(100, max(0, 100 * (1 - idle / total))), "threads": os.cpu_count()}
+        memory = dict(re.findall(r"^(MemTotal|MemAvailable):\s*(\d+)", _read("/proc/meminfo"), re.M))
+        if len(memory) == 2:
+            total, free = (int(memory[k]) / 1024**2 for k in ("MemTotal", "MemAvailable"))
+            found |= {"ram": total, "ram_used": total - free}
+        return found
+
+    def _from_windows(self) -> dict:
+        if not self._no_windows and (self._windows is None or self._windows.poll() is not None):
+            self._no_windows = self._windows is not None and self._said is None       # it ended without a word
+            program = shutil.which("powershell.exe")
+            if program and not self._no_windows:
+                try:
+                    self._windows = subprocess.Popen([program, "-NoProfile", "-NonInteractive", "-Command", _ASK_WINDOWS],
+                                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                                     stderr=subprocess.DEVNULL, text=True, errors="replace")
+                    threading.Thread(target=self._listen, args=(self._windows,), daemon=True).start()
+                except OSError:
+                    self._no_windows = True
+        if not self._said or time.monotonic() - self._said[0] > 10:
+            return {}
+        cpu, threads, total, free = self._said[1]
+        return {"cpu": min(100, cpu), "threads": int(threads), "ram": total / 1024**2, "ram_used": (total - free) / 1024**2}
+
+    def _listen(self, windows: subprocess.Popen) -> None:
+        with windows:
+            for line in windows.stdout:
+                try:
+                    said = [float(x) for x in line.split()]
+                except ValueError:
+                    continue
+                if len(said) == 4:
+                    self._said = (time.monotonic(), said)
+
+
+def _cards() -> dict:
+    """Several graphics cards count as one: what they hold and use together."""
+    if rows := _nvidia("utilization.gpu", "memory.used", "memory.total", "power.draw", "temperature.gpu"):
+        load, used, total, watts, degrees = zip(*(map(_number, row) for row in rows), strict=True)
+        return {"gpu": sum(load) / len(load), "vram_used": sum(used) / 1024, "vram": sum(total) / 1024,
+                "watts": sum(watts) or None, "degrees": max(degrees) or None}
+    for total in sorted(Path("/sys/class/drm").glob("card[0-9]*/device/mem_info_vram_total")):       # the AMD card _amd() names
+        busy, used = (_read(str(total.with_name(name))).strip() for name in ("gpu_busy_percent", "mem_info_vram_used"))
+        return {"gpu": _number(busy) if busy else None, "vram_used": _number(used) / 1024**3,
+                "vram": _number(_read(str(total))) / 1024**3}
+    return {}
+
+
+usage = Usage()

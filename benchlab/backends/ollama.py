@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 
 import httpx
 
 from ..core import Item, ModelResponse
-from .base import HELLO, Backend, BackendError, GenOptions, ModelInfo, b64, patient, split_thinking, tokens
+from ..effort import caps_from_options
+from .base import HELLO, Backend, BackendError, GenOptions, ModelInfo, Writing, b64, context_text, patient, split_thinking, tokens
 
 logger = logging.getLogger(__name__)
 
@@ -36,10 +38,27 @@ class OllamaBackend(Backend):
             if "embedding" in caps and "completion" not in caps:
                 continue
             out.append(ModelInfo(id=m["name"], backend=self.cfg.name, label=m["name"],
-                                 params=d.get("parameter_size", ""), quant=d.get("quantization_level", ""),
+                                 params=context_text(d.get("context_length") or self._context(m["name"])),
+                                 quant=d.get("quantization_level", ""),
                                  size_bytes=m.get("size", 0), loaded=m["name"] in running,
                                  capabilities=caps))
         return out
+
+    def _show(self, model: str) -> dict:
+        try:
+            r = self.http.post(self.base + "/api/show", json={"model": model}, timeout=HELLO)
+            d = r.json() if r.is_success else {}
+            return d if isinstance(d, dict) else {}
+        except (httpx.HTTPError, ValueError) as e:
+            logger.debug("Ollama's description of %s: %s", model, e)
+            return {}
+
+    def _context(self, model: str) -> int:
+        """Older versions don't have it in the list."""
+        return next((n for k, n in (self._show(model).get("model_info") or {}).items() if k.endswith(".context_length")), 0)
+
+    def reasoning_caps(self, model: str) -> dict:
+        return caps_from_options((self._show(model).get("thinking") or {}).get("values"))
 
     def prepare(self, model: str, log=print, context: int = 0, cancel=None) -> dict:
         t0 = time.time()
@@ -49,7 +68,9 @@ class OllamaBackend(Backend):
         if r.status_code >= 400:
             raise BackendError(f"Ollama could not load {model}: {r.text[:300]}")
         super().prepare(model, log)
-        return {"load_seconds": round(time.time() - t0, 2), **self.memory_info(model)}
+        quant = (self._show(model).get("details") or {}).get("quantization_level")
+        info = {"load_seconds": round(time.time() - t0, 2), **self.memory_info(model)}
+        return info | ({"gguf_variant": quant} if quant else {})
 
     def release(self, model: str) -> None:
         try:
@@ -81,14 +102,16 @@ class OllamaBackend(Backend):
             "options": {"temperature": opts.temperature, "seed": opts.seed, "num_predict": budget,
                         "num_ctx": num_ctx},
         }
-        if opts.thinking != "default":
-            body["think"] = opts.thinking != "off"
+        if opts.thinking != "default" and opts.native != {}:
+            native = opts.native or {}          # one of its own levels, where it has them
+            body["think"] = native.get("reasoning_effort") or native.get("enable_thinking", opts.thinking != "off")
         if item.tools:
             body["tools"] = item.tools
 
         resp = ModelResponse()
         t0 = time.time()
         content, reasoning = [], []
+        now = self.writing[threading.get_ident()] = Writing(body["messages"], content, reasoning, num_ctx)
 
         def attempt(b: dict) -> str | None:
             with self.http.stream("POST", self.base + "/api/chat", json=b) as r:
@@ -104,7 +127,8 @@ class OllamaBackend(Backend):
                         return str(chunk["error"])[:500]
                     msg = chunk.get("message") or {}
                     if (msg.get("content") or msg.get("thinking") or msg.get("tool_calls")) and resp.ttft is None:
-                        resp.ttft = time.time() - t0
+                        now.began = time.time()
+                        resp.ttft = now.began - t0
                     if msg.get("thinking"):
                         reasoning.append(msg["thinking"])
                     if msg.get("content"):
@@ -134,6 +158,8 @@ class OllamaBackend(Backend):
                 resp.error = err
         except (httpx.HTTPError, ValueError, RecursionError) as e:
             resp.error = f"{type(e).__name__}: {e}"
+        finally:
+            del self.writing[threading.get_ident()]
         resp.total_time = time.time() - t0
         resp.content, resp.reasoning = split_thinking("".join(content), "".join(reasoning))
         return resp

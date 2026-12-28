@@ -463,18 +463,18 @@ def test_adding_a_server_ends_when_it_connects(page, app):
     page.goto("/#/settings")
     page.click("#srv-add")
     save = page.locator("#sv-save")
-    page.fill("#sv-name", "mine")
+    page.fill("#sv-name", "LM Studio")
     page.fill("#sv-url", "http://127.0.0.1:9")
     save.click()
-    expect(page.locator("#sv-result")).to_contain_text("Saved, but not connected: mine is offline.", timeout=20000)
+    expect(page.locator("#sv-result")).to_contain_text("Saved, but not connected: LM-Studio is offline.", timeout=20000)
     expect(save).to_have_text("Try again")                  # it stays, to put it right
     expect(page.locator("#sv-cancel")).to_have_text("Close")
     page.fill("#sv-url", app.state.shared.settings.backends[0].base_url)
     save.click()
     expect(page.locator("dialog[open]")).to_have_count(0)                           # nothing left to do, so it closes
-    expect(page.locator("#toast")).to_have_text("mine is connected · 1 model")
-    expect(page.locator("#srv-list")).to_contain_text("mine")
-    assert [b.name for b in app.state.shared.settings.backends] == ["local", "mine"]
+    expect(page.locator("#toast")).to_have_text("LM-Studio is connected · 1 model")
+    expect(page.locator("#srv-list")).to_contain_text("LM-Studio")
+    assert [b.name for b in app.state.shared.settings.backends] == ["local", "LM-Studio"]
     assert page.problems == []
 
 
@@ -1188,27 +1188,24 @@ LIVE = {"answers": [{"id": "a", "question": CODE, "text": CODE, "thought": "", "
                      "watts": 28.1, "degrees": 43}}
 
 
-def test_live_numbers_only_with_unsloth(page, results):
+def test_live_numbers(page, results):
     page.goto("/")
     state = page.evaluate("fetch('/api/state').then((r) => r.json())")["state"] | {"finished": False, "phase": "running"}
-    now, asked = {**LIVE}, []
+    now = {**LIVE}
     page.route("**/api/state", lambda r: r.fulfill(json={"busy": True, "state": state}))
-    page.route("**/api/live?*", lambda r: (asked.append(1), r.fulfill(json=now)))
+    page.route("**/api/live?*", lambda r: r.fulfill(json=now))
     page.goto("/#/live")
     page.reload()
     page.locator("#lv-mosaic button.cell").first.wait_for()
-    expect(page.locator("#lv-now")).to_be_hidden()                  # an OpenAI-style server
-    assert not asked
-
-    config_now = page.evaluate("fetch('/api/config').then((r) => r.json())")
-    config_now["backends"][0]["kind"] = "unsloth"
-    page.route("**/api/config", lambda r: r.fulfill(json=config_now))
-    page.reload()
     box = page.locator("#lv-now")
     for text in ("26.5 tok/s", "25%", "3,639 of 14,696", "7.3 of 8 GB", "28 W · 43 °C", "57%", "70%", "writing · 1,110 tokens",
                  "15% on the graphics card, 85% in memory", CODE):
         expect(box).to_contain_text(text)
     check(page)
+    now["guessed"] = True                                           # counted by Bench Lab, not said by the server
+    for text in ("~26.5 tok/s", "~3,639 of 14,696", "writing · ~1,110 tokens"):
+        expect(box).to_contain_text(text)
+    now["guessed"] = False
     now["answers"] = [{**LIVE["answers"][0], "id": "b", "text": "", "speed": None, "tokens": None}]
     expect(box).to_contain_text("reading the question · 2,529 tokens")
     now["answers"] = []
@@ -1227,11 +1224,8 @@ def test_a_live_question_comes_with_its_picture(page, results):
     page.goto("/")
     state = page.evaluate("fetch('/api/state').then((r) => r.json())")["state"] | {"finished": False}
     state["phase"] = "checking that it can read pictures"
-    config_now = page.evaluate("fetch('/api/config').then((r) => r.json())")
-    config_now["backends"][0]["kind"] = "unsloth"
     dot = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='900' height='900'/>"
     answer = {**LIVE["answers"][0], "question": "What colour is this?", "pictures": [dot]}
-    page.route("**/api/config", lambda r: r.fulfill(json=config_now))
     page.route("**/api/state", lambda r: r.fulfill(json={"busy": True, "state": state}))
     page.route("**/api/live?*", lambda r: r.fulfill(json={**LIVE, "answers": [
         answer | ({"question": None, "pictures": None} if r.request.url.endswith(f"have={answer['id']}") else {})]}))

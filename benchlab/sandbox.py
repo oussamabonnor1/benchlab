@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import queue
+import re
 import secrets
 import shutil
 import signal
@@ -52,6 +53,14 @@ def become_service() -> None:
     cache = _go_cache()              # made before any program runs, so none of them can own it
     cache.mkdir(exist_ok=True)
     os.chown(cache, _BUILDER, _BUILDER)
+
+
+def _go_version(program: str) -> str:
+    """Of the language, for go.mod: with an older one Go goes by that one's rules, and a right answer can fail."""
+    try:
+        return re.match(r"go(1\.\d+)", Path(program).resolve().parent.parent.joinpath("VERSION").read_text()).group(1)
+    except (OSError, AttributeError):
+        return "1.22"
 
 
 def _go_cache() -> Path:
@@ -225,7 +234,7 @@ def _run(lang: str, found: Found, folder: str, user: int, timeout: float) -> tup
     else:
         cache = _go_cache()
         cache.mkdir(parents=True, exist_ok=True)
-        Path(folder, "go.mod").write_text("module prog\n\ngo 1.21\n")
+        Path(folder, "go.mod").write_text(f"module prog\n\ngo {_go_version(tools['go'])}\n")
         go = {"GOCACHE": str(cache), "GOPATH": f"{folder}/gopath", "GOPROXY": "off", "GOFLAGS": "-mod=mod",
               "GOTOOLCHAIN": "local", "CGO_ENABLED": "0"}
         with _building if user else nullcontext():

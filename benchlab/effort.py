@@ -39,6 +39,19 @@ def off_room() -> int:
     return BUDGETS["low"]
 
 
+def caps_from_options(options) -> dict:
+    """How a model's thinking is controlled, from the settings a server lists for it: LM Studio's ["off", "on"], or
+    Ollama's [false, true] or ["low", "medium", "high"]. Nothing listed: unknown."""
+    if not isinstance(options, list) or not options:
+        return {}
+    off = any(o in (False, "off", "none") for o in options)
+    levels = [o for o in options if isinstance(o, str) and o not in ("off", "none", "on")]
+    if off and len(options) == 1:
+        return {"supports_reasoning": False}
+    return {"supports_reasoning": True, "reasoning_effort_levels": levels, "reasoning_always_on": not off and not levels,
+            "reasoning_style": "enable_thinking" if not levels else "enable_thinking_effort" if off else "reasoning_effort"}
+
+
 def native_request(effort: str, caps: dict | None) -> tuple[dict | None, str]:
     """What to send for this effort, given what the server says the model supports.
 

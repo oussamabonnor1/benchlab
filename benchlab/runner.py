@@ -254,7 +254,7 @@ class Runner:
             self.state.add_log("Pausing after the current question... (answers so far are saved)")
 
     def live(self, have: str = "") -> dict:
-        """How the model and the computer are doing right now, from servers that say so (Unsloth Studio)."""
+        """How the model and the computer are doing right now."""
         backend = self.state.backend if self.state else None
         return backend.live(have) if backend else {}
 

@@ -113,7 +113,12 @@ class _MultiPLE(DatasetBenchmark):
         return Path(ctx.data_dir) / "datasets" / "multipl_e"
 
     def load(self, folder):
-        return read_parquet(folder / f"humaneval-{self.lang}.parquet")
+        rows = read_parquet(folder / f"humaneval-{self.lang}.parquet")
+        for row in rows:
+            # any_int(3, 4, 7) must be true and any_int(3.0, 4, 7) false, which only Python and Elixir can tell apart
+            if row["name"] == "HumanEval_92_any_int" and self.lang != "elixir":
+                row["tests"] = re.sub(r"(?m)^.*candidate\(3\.0, 4(\.0)?, 7(\.0)?\).*false.*\n", "", row["tests"])
+        return rows
 
     def items(self, n, seed, ctx):
         rows = self.rows(ctx)

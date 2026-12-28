@@ -1,5 +1,5 @@
-// "Right now" on the Live page: Unsloth Studio's own live numbers. Other servers don't have them, so there it stays away.
-import { $, api, backendKind } from "./core.js";
+// "Right now" on the Live page: Unsloth Studio's own live numbers, or what Bench Lab can see by itself with any other server.
+import { $, api } from "./core.js";
 import { fillText } from "./code.js";
 
 const LONG = 60;      // speeds kept for the line, about a minute and a half
@@ -8,9 +8,9 @@ const n = (x) => Math.round(x).toLocaleString("en-US"), known = (x) => x != null
 const sum = (list, key) => (list.some((x) => known(x[key])) ? list.reduce((a, x) => a + (x[key] || 0), 0) : null);
 
 export async function showNow(state) {
-  const box = $("#lv-now"), ours = state && !state.finished && backendKind(state.backend) === "unsloth";
-  if (!ours) return box.classList.add("hidden");
-  if (asking) return;      // Studio is slow to answer: the rest of the page doesn't wait for it
+  const box = $("#lv-now"), on = state && !state.finished;
+  if (!on) return box.classList.add("hidden");
+  if (asking) return;      // it can be slow to answer: the rest of the page doesn't wait for it
   asking = true;
   const now = await api(`/api/live?have=${shown}`).catch(() => ({}));
   asking = false;
@@ -18,17 +18,18 @@ export async function showNow(state) {
   if (now.computer) render(state, now);
 }
 
-function doing(state, answers) {
+// ab: "~" in front of numbers that are a guess
+function doing(state, answers, ab) {
   if (state.phase.startsWith("loading")) return "loading the model";
   if (state.phase !== "running") return state.phase;
   if (!answers.length) return "checking the answer";
   const busy = answers.filter((a) => a.text || a.thought), many = answers.length > 1 ? `${answers.length} answers at once · ` : "";
   if (!busy.length) {
     const read = sum(answers, "read");
-    return `${many}reading the question${read ? ` · ${n(read)} tokens` : ""}`;
+    return `${many}reading the question${read ? ` · ${ab}${n(read)} tokens` : ""}`;
   }
   const tokens = sum(busy, "tokens");
-  return `${many}${busy.every((a) => !a.text) ? "thinking" : "writing"}${tokens ? ` · ${n(tokens)} tokens` : ""}`;
+  return `${many}${busy.every((a) => !a.text) ? "thinking" : "writing"}${tokens ? ` · ${ab}${n(tokens)} tokens` : ""}`;
 }
 
 const tile = (name, value, share, ...lines) => `<div><span class="now-l">${name}</span><b class="now-v">${value}</b>${
@@ -43,15 +44,16 @@ function line() {
   return `<svg class="now-line" viewBox="0 0 160 32" preserveAspectRatio="none" aria-hidden="true"><path class="zero" d="M0 31H160"/><path d="M${d}"/></svg>`;
 }
 
-function render(state, { answers, computer: c, on_gpu: onGpu }) {
+function render(state, { answers, computer: c, on_gpu: onGpu, guessed }) {
+  const ab = guessed ? "~" : "";
   const about = `${state.run_id} ${state.model}`, speed = sum(answers, "speed"), first = answers[0];
   if (of !== about) [of, speeds] = [about, []];
   speeds = [...speeds, speed].slice(-LONG);
   const used = first && known(first.read) ? first.read + (first.tokens || 0) : null;
-  $("#now-doing").textContent = doing(state, answers);
-  $("#now-tiles").innerHTML = `<div><span class="now-l">Speed</span><b class="now-v">${known(speed) ? `${speed.toFixed(1)} tok/s` : "–"}</b>${line()}</div>`
+  $("#now-doing").textContent = doing(state, answers, ab);
+  $("#now-tiles").innerHTML = `<div><span class="now-l">Speed</span><b class="now-v">${known(speed) ? `${ab}${speed.toFixed(1)} tok/s` : "–"}</b>${line()}</div>`
     + (first?.context ? tile("Context", known(used) ? `${Math.round((100 * used) / first.context)}%` : "–", known(used) ? (100 * used) / first.context : 0,
-      `${known(used) ? n(used) : "–"} of ${n(first.context)}`) : tile("Context", "–", 0))
+      `${known(used) ? ab + n(used) : "–"} of ${n(first.context)}`) : tile("Context", "–", 0))
     + usage("Graphics card", c.gpu, known(c.vram_used) && known(c.vram) && `${gb(c.vram_used)} of ${gb(c.vram)} GB`,
       [known(c.watts) && `${Math.round(c.watts)} W`, known(c.degrees) && `${Math.round(c.degrees)} °C`].filter(Boolean).join(" · "))
     + usage("Processor", c.cpu, known(c.threads) && `${n(c.threads)} threads`)

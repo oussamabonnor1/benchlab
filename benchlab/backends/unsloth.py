@@ -4,7 +4,6 @@ from __future__ import annotations
 import copy
 import json
 import logging
-import math
 import threading
 import time
 import uuid
@@ -12,11 +11,23 @@ import uuid
 import httpx
 
 from ..core import Item, whole
-from .base import HELLO, BackendError, GenOptions, KeyProblem, ModelInfo, Writing, patient
+from .base import (
+    HELLO,
+    LIVE,
+    Backend,
+    BackendError,
+    GenOptions,
+    KeyProblem,
+    ModelInfo,
+    Writing,
+    a_dict,
+    a_number,
+    last_question,
+    patient,
+)
 from .openai import OpenAIBackend
 
 logger = logging.getLogger(__name__)
-LIVE = httpx.Timeout(5, connect=2)       # for numbers that are old a second later
 
 
 class UnslothBackend(OpenAIBackend):
@@ -268,7 +279,7 @@ class UnslothBackend(OpenAIBackend):
             except httpx.HTTPError:
                 pass
             time.sleep(1)
-        super().prepare(model, log)
+        Backend.prepare(self, model, log)
         info["load_seconds"] = round(time.time() - t0, 2)
         try:
             st = self.status()
@@ -286,7 +297,7 @@ class UnslothBackend(OpenAIBackend):
         try:
             answers = [self._progress(w, asked=i == 0 and w.id != have) for i, w in enumerate(list(self.writing.values()))]
             r = self.http.get(self.base + "/api/system", timeout=LIVE)
-            return {"answers": answers, "computer": _computer(_dict(r.json()) if r.is_success else {}), "on_gpu": self.on_gpu}
+            return {"answers": answers, "computer": _computer(a_dict(r.json()) if r.is_success else {}), "on_gpu": self.on_gpu}
         except (httpx.HTTPError, ValueError, RuntimeError) as e:       # RuntimeError: the run just ended and closed us
             logger.debug("No live numbers from Studio: %s", e)
             return {}
@@ -294,14 +305,14 @@ class UnslothBackend(OpenAIBackend):
     def _progress(self, w: Writing, asked: bool) -> dict:
         r = self.http.get(f"{self.base}/api/inference/monitor/{w.ref}", params={"include_prompt": False}, timeout=LIVE) \
             if w.ref else None
-        entry = _dict(r.json()) if r is not None and r.is_success else {}
-        read = _dict(entry.get("prompt_progress"))
-        question, pictures = _asked(w.messages) if asked else (None, None)
+        entry = a_dict(r.json()) if r is not None and r.is_success else {}
+        read = a_dict(entry.get("prompt_progress"))
+        question, pictures = last_question(w.messages) if asked else (None, None)
         return {"id": w.id, "question": question, "pictures": pictures,
                 "text": whole("".join(w.content)), "thought": whole("".join(w.reasoning)),
-                "tokens": _number(entry, "live_completion_tokens"),
-                "speed": _number(entry, "live_tok_per_sec"), "read": _number(read, "total"),
-                "read_speed": _number(entry, "prompt_tok_per_sec"), "context": _number(entry, "context_length")}
+                "tokens": a_number(entry, "live_completion_tokens"),
+                "speed": a_number(entry, "live_tok_per_sec"), "read": a_number(read, "total"),
+                "read_speed": a_number(entry, "prompt_tok_per_sec"), "context": a_number(entry, "context_length")}
 
     def _cancel_load(self, model: str, load_id: str) -> None:
         try:
@@ -318,10 +329,14 @@ class UnslothBackend(OpenAIBackend):
                 self._models_cache = []
         return self._models_cache
 
-    thinking_fields = ((),)         # Studio says itself how to ask: see _extra_body and effort.py
+    def thinking_asks(self, opts: GenOptions) -> list[dict]:
+        return [{}]                 # Studio says itself how to ask: see _extra_body and effort.py
 
     def name_of(self, m: dict) -> str:
         return m["id"]
+
+    def add_details(self, listed: list[dict]) -> None:
+        pass                        # see _fetch_models
 
     def server_id(self, model: str) -> str:
         return model
@@ -349,39 +364,21 @@ class UnslothBackend(OpenAIBackend):
                                        "reasoning_always_on") if k in st}
 
 
-def _dict(x) -> dict:
-    return x if isinstance(x, dict) else {}
-
-
-def _number(d: dict, key: str) -> float | None:
-    x = d.get(key)
-    return x if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x >= 0 else None
-
-
-def _asked(messages: list[dict]) -> tuple[str, list[str]]:
-    """The last question: its text and its pictures, as the data: addresses they were sent as."""
-    asked = next((m.get("content") for m in reversed(messages) if m.get("role") == "user"), "") or ""
-    if not isinstance(asked, list):
-        return str(asked), []
-    return (" ".join(str(p.get("text") or "") for p in asked if p.get("type") == "text"),
-            [p["image_url"]["url"] for p in asked if p.get("type") == "image_url"])
-
-
 def _share_on_gpu(status: dict) -> float | None:
-    gpu, rest = _number(status, "gpu_weights_mib"), _number(status, "host_weights_mib")
+    gpu, rest = a_number(status, "gpu_weights_mib"), a_number(status, "host_weights_mib")
     return gpu / (gpu + rest) if gpu is not None and rest is not None and gpu + rest else None
 
 
 def _computer(system: dict) -> dict:
     """How busy the computer is. Several graphics cards count as one: what they hold and use together."""
-    cpu, memory, gpu = (_dict(system.get(k)) for k in ("cpu", "memory", "gpu"))
+    cpu, memory, gpu = (a_dict(system.get(k)) for k in ("cpu", "memory", "gpu"))
     cards = [c for c in gpu.get("devices") or [] if isinstance(c, dict)] if isinstance(gpu.get("devices"), list) else []
 
     def together(key: str, how=sum) -> float | None:
-        known = [x for c in cards if (x := _number(c, key)) is not None]
+        known = [x for c in cards if (x := a_number(c, key)) is not None]
         return how(known) if known else None
-    total, free = _number(memory, "total_gb"), _number(memory, "available_gb")
-    return {"cpu": _number(cpu, "usage_percent"), "threads": _number(cpu, "logical_count"),
+    total, free = a_number(memory, "total_gb"), a_number(memory, "available_gb")
+    return {"cpu": a_number(cpu, "usage_percent"), "threads": a_number(cpu, "logical_count"),
             "ram_used": max(0, total - free) if total is not None and free is not None else None, "ram": total,
             "gpu": together("gpu_utilization_pct", lambda x: sum(x) / len(x)), "vram_used": together("vram_used_gb"),
             "vram": together("memory_total_gb"), "watts": together("power_draw_w"), "degrees": together("temperature_c", max)}

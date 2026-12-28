@@ -6,7 +6,7 @@ import pytest
 from conftest import needs_sandbox
 
 from benchlab import benchmarks, sandbox, toolchains  # noqa: F401  (benchmarks: registers them)
-from benchlab.benchmarks import corrections
+from benchlab.benchmarks import corrections, languages
 from benchlab.benchmarks.common import check_solution
 from benchlab.benchmarks.ruler import _est
 from benchlab.core import CATEGORIES, REGISTRY, RETIRED, Item, ModelResponse, RunContext
@@ -221,6 +221,9 @@ STYLES = [      # the ways models write what's around the function
     ("go", "import (\"math\"; \"sort\")" + GO_FUNC),
     ("go", "import (\n\t\"math\" // for Abs()\n\t// \"os\"\n\t/* (old) */\n\tstr \"strings\"\n)" + GO_FUNC),
     ("go", "import m \"math\"" + GO_FUNC.replace("math.", "m.")),
+    # since Go 1.22 every round of a loop has its own variable, and a loop can count
+    ("go", "func add(a int, b int) int {\n var p []*int\n for _, x := range []int{a, b} { p = append(p, &x) }\n"
+           " for range 1 { _ = p }\n return *p[0] + *p[1] + 0*(a + b)\n}"),
 ]
 
 
@@ -236,7 +239,20 @@ def test_other_languages(lang, answer, ctx, monkeypatch):
     item = bench.items(1, 7, ctx)[0]
     good = bench.grade(item, ModelResponse(content=f"```\n{answer}\n```"), ctx)
     assert good.score == 1, good.detail
-    assert bench.grade(item, ModelResponse(content=f"```\n{answer.replace('a + b', 'a - b')}\n```"), ctx).score == 0
+    wrong = answer.replace("a + b", "a - b").replace("+ 0*", "+ 1 + 0*")
+    assert bench.grade(item, ModelResponse(content=f"```\n{wrong}\n```"), ctx).score == 0
+
+
+@pytest.mark.parametrize("lang, test, kept", [
+    ("go", "        { actual: candidate(3.0, 4, 7), expected: false },\n", ""),
+    ("js", "  assert.deepEqual(candidate(3.0, 4, 7),false);\n", ""),
+    ("rust", "    assert_eq!(candidate(3.0, 4.0, 7.0), false);\n", ""),
+    ("rust", "    assert_eq!(candidate(3.0, 4.0, 7.0), true);\n", None),
+    ("elixir", "    assert false == HumanEval.candidate(3.0, 4, 7)\n", None)])
+def test_a_check_that_no_answer_can_pass_is_left_out(monkeypatch, tmp_path, lang, test, kept):
+    monkeypatch.setattr(languages, "read_parquet", lambda _: [{"name": "HumanEval_92_any_int", "tests": f"first\n{test}last\n"}])
+    row, = REGISTRY[f"code_{lang}"].load(tmp_path)
+    assert row["tests"] == f"first\n{test if kept is None else kept}last\n"
 
 
 def test_code_is_refused_without_a_sandbox(ctx, monkeypatch):

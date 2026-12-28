@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import base64
 import logging
+import math
+import re
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -10,8 +12,9 @@ from pathlib import Path
 
 import httpx
 
+from .. import hardware
 from ..config import BackendConfig
-from ..core import Item, ModelResponse
+from ..core import Item, ModelResponse, whole
 
 logger = logging.getLogger(__name__)
 _TEST_PICTURE = Path(__file__).parent.parent / "static" / "vision-check.png"
@@ -21,9 +24,36 @@ REQUEST_TIMEOUT = httpx.Timeout(connect=10, read=900, write=60, pool=60)
 HELLO = httpx.Timeout(10, connect=3)
 
 
+LIVE = httpx.Timeout(5, connect=2)       # for numbers that are old a second later
+
+
+def a_dict(x) -> dict:
+    return x if isinstance(x, dict) else {}
+
+
+def a_number(d: dict, key: str) -> float | None:
+    x = d.get(key)
+    return x if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x >= 0 else None
+
+
 def tokens(x) -> int:
     """A token count from a server. Anything that isn't one (a text, NaN, a huge number) counts as not given."""
     return int(x) if isinstance(x, (int, float)) and 0 < x < 1e9 else 0
+
+
+def context_text(n) -> str:
+    return f"{tokens(n) // 1024}k ctx" if tokens(n) >= 1024 else ""
+
+
+_QUANT = re.compile(r"(?<![a-z0-9])(?:"
+                    r"(?:UD-)?I?Q\d+(?:_[a-z0-9]+)*|MXFP\d+|BF16|FP?(?:8|16|32)|AWQ|GPTQ|INT[48]|\d-?bit)(?![a-z0-9])",
+                    re.I)
+
+
+def quant_in(name: str) -> str:
+    """The compression a model's name mentions: "Q4_K_M" in "gemma-4-12b-Q4_K_M.gguf"."""
+    last = (_QUANT.findall(name) or [""])[-1]
+    return last if last.lower().endswith("bit") else last.upper()
 
 
 def patient(seconds: float) -> httpx.Timeout:
@@ -76,8 +106,33 @@ class Writing:
     messages: list[dict]
     content: list[str]
     reasoning: list[str]
+    context: int | None = None      # how much the model can read at once
+    began: float | None = None      # when its first piece came in
     ref: str = ""       # the server's own name for the request
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+    def progress(self, asked: bool) -> dict:
+        """How it's going, from what came in. The tokens are a good guess: most servers send them one by one, and a
+        token is about 4 letters where they don't. asked: with the question."""
+        question, pictures = last_question(self.messages)
+        text, thought = "".join(self.content), "".join(self.reasoning)
+        n = max(len(self.content) + len(self.reasoning), (len(text) + len(thought)) // 4)
+        seconds = time.time() - self.began if self.began else 0
+        return {"id": self.id, "question": question if asked else None, "pictures": pictures if asked else None,
+                "text": whole(text), "thought": whole(thought), "tokens": n or None,
+                "speed": n / seconds if n and seconds > 0.5 else None,
+                "read": None if pictures else sum(len(str(m.get("content") or "")) for m in self.messages) // 4 or None,
+                "read_speed": None, "context": self.context}
+
+
+def last_question(messages: list[dict]) -> tuple[str, list[str]]:
+    """Its text and its pictures, as the data: addresses they were sent as."""
+    asked = next((m for m in reversed(messages) if m.get("role") == "user"), {})
+    content = asked.get("content") or ""
+    if not isinstance(content, list):       # Ollama has the pictures apart
+        return str(content), [f"data:image/png;base64,{p}" for p in asked.get("images") or []]
+    return (" ".join(str(p.get("text") or "") for p in content if p.get("type") == "text"),
+            [p["image_url"]["url"] for p in content if p.get("type") == "image_url"])
 
 
 class Backend:
@@ -155,9 +210,14 @@ class Backend:
         return "tool" not in r.error.lower()
 
     def live(self, have: str = "") -> dict:
-        """What the server says about this moment: speed, context, how busy the computer is. Nothing for most servers.
+        """This moment: the answers being written, and how busy the computer is, if the server runs on this one.
         have: the id of the answer whose question the page already has (one can be a whole book)."""
-        return {}
+        answers = [w.progress(asked=i == 0 and w.id != have) for i, w in enumerate(list(self.writing.values()))]
+        return {"answers": answers, "computer": self.computer(), "on_gpu": None, "guessed": True}
+
+    def computer(self) -> dict:
+        """How busy the server's computer is, if that is this one."""
+        return hardware.usage.read() if hardware.is_here(self.base) else {}
 
     # -- inference -----------------------------------------------------------
     def chat(self, model: str, item: Item, opts: GenOptions) -> ModelResponse:

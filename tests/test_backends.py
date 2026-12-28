@@ -8,11 +8,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import pytest
 
+from benchlab import hardware
 from benchlab.backends import BackendError, make_backend
-from benchlab.backends.base import GenOptions, ModelInfo, split_thinking
+from benchlab.backends.base import GenOptions, ModelInfo, Writing, split_thinking
 from benchlab.backends.unsloth import UnslothBackend
 from benchlab.config import BackendConfig, clean_url
 from benchlab.core import Item
+from benchlab.effort import caps_from_options, native_request
 
 QUESTION = Item(id="q", messages=[{"role": "user", "content": "6 x 7?"}])
 
@@ -292,14 +294,58 @@ def test_a_studio_that_stops_talking_sense_gives_nothing():
     assert look_halfway("<html>")[1] == {}
 
 
-@pytest.mark.parametrize("kind", ["openai", "ollama"])
-def test_other_servers_have_no_live_numbers_and_arent_asked(kind):
-    server, _, _, asked = studio(SYSTEM, ENTRY)
-    with make_backend(BackendConfig("x", kind, f"http://127.0.0.1:{server.server_port}")) as backend:
-        assert backend.live() == {}
-    server.shutdown()
-    server.server_close()
-    assert asked == []
+BUSY = {"cpu": 12.5, "threads": 32, "ram_used": 20, "ram": 64, "gpu": 90, "vram_used": 7, "vram": 8, "watts": 100, "degrees": 60}
+
+
+@pytest.mark.parametrize("here", [True, False])
+def test_with_other_servers_bench_lab_looks_for_itself(monkeypatch, here):
+    monkeypatch.setattr(hardware.usage, "read", lambda: BUSY)
+    monkeypatch.setattr(hardware, "is_here", lambda _: here)
+    before, during, after, asked = look_halfway(kind="openai")
+    assert before["answers"] == after["answers"] == []
+    [answer] = during["answers"]
+    assert (answer["question"], answer["text"], answer["tokens"], answer["read"]) == ("6 x 7?", "42", 1, 1)
+    assert during["computer"] == (BUSY if here else {})         # we can't look inside another one
+    assert not any("monitor" in path for path in asked)
+
+
+def test_ollamas_answer_in_progress():
+    with make_backend(BackendConfig("o", "ollama", "http://10.0.0.9:11434")) as b:
+        asked = [{"role": "user", "content": "How many?", "images": ["YWJj"]}]
+        b.writing[1] = Writing(asked, ["a", "b"], ["hm"], 8192, time.time() - 2)
+        [answer] = b.live()["answers"]
+    assert answer["pictures"] == ["data:image/png;base64,YWJj"] and answer["text"] == "ab" and answer["thought"] == "hm"
+    assert answer["tokens"] == 3 and 1 < answer["speed"] < 2 and answer["context"] == 8192
+
+
+@pytest.mark.parametrize("pieces, n", [(["a"] * 50, 50), (["word " * 40], 50)])
+def test_tokens_of_an_answer_in_progress(pieces, n):
+    assert Writing([], pieces, []).progress(asked=False)["tokens"] == n       # one by one, or many at once
+
+
+STRATA_NOW = {"telemetry": {"system": "sensor"}, "hardware": {
+    "gpus": [{"id": "x"}], "cpuLoad": 72, "gpuLoad": 100, "vramUsedGb": 7.4, "vramTotalGb": 8, "ramUsedGb": 52.8,
+    "ramTotalGb": 64, "powerW": 44.3, "gpuTempC": 52}}
+
+
+def test_strata_says_how_busy_its_computer_is(picky_server, monkeypatch):
+    monkeypatch.setattr(hardware.usage, "read", lambda: BUSY)
+    picky_server.models, b = [{**STRATA, "owned_by": "strata"}], picky_server.backend
+    b.list_models()
+    picky_server.pages = {"/api/monitor": STRATA_NOW}
+    assert b.live()["computer"] == {"cpu": 72, "ram_used": 52.8, "ram": 64, "gpu": 100, "vram_used": 7.4, "vram": 8,
+                                    "watts": 44.3, "degrees": 52}
+    picky_server.pages = {"/api/monitor": {**STRATA_NOW, "telemetry": {"system": "none"}}}      # not measured yet
+    assert b.live()["computer"] == BUSY
+    picky_server.pages = {}
+    assert b.live()["computer"] == BUSY
+
+
+def test_a_loaded_model_says_its_context_and_quant(picky_server):
+    picky_server.models = [{**STRATA, "owned_by": "strata"}]
+    info = picky_server.backend.prepare("Qwen3.8-Flash-Next Q2_0")
+    assert (info["context_length"], info["gguf_variant"]) == (131072, "Q2_0")
+    assert picky_server.backend.context == 131072
 
 
 def test_nothing_live_once_the_run_has_closed_the_server():
@@ -313,17 +359,20 @@ def picky_server():
     """Refuses questions with a field it doesn't know, and long ones. Keeps what it was asked."""
     class Picky(BaseHTTPRequestHandler):
         def do_GET(self):
-            body = json.dumps({"data": self.server.models}).encode()
-            self.send_response(200)
+            page = {"data": self.server.models} if self.path == "/v1/models" else self.server.pages.get(self.path)
+            body = json.dumps(page or {}).encode()
+            self.send_response(200 if page else 404)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
         def do_POST(self):
             asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path in self.server.pages:
+                return self.do_GET()
             self.server.model = asked["model"]
             self.server.asked.append({k: asked[k] for k in ("reasoning_effort", "chat_template_kwargs") if k in asked})
-            refuse = self.server.unknown & set(asked) or "long" in asked["messages"][0]["content"]
+            refuse = self.server.unknown & {*asked, asked.get("reasoning_effort")} or "long" in asked["messages"][0]["content"]
             body = b"no such field" if refuse else sse(WORD, END).encode()
             self.send_response(self.server.refusal if refuse else 200)
             self.send_header("Content-Length", str(len(body)))
@@ -334,7 +383,7 @@ def picky_server():
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Picky)
-    server.asked, server.unknown, server.refusal, server.models = [], set(), 400, []
+    server.asked, server.unknown, server.refusal, server.models, server.pages = [], set(), 400, [], {}
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with make_backend(BackendConfig("x", "openai", f"http://127.0.0.1:{server.server_port}")) as server.backend:
         yield server
@@ -354,7 +403,10 @@ def test_an_openai_server_is_told_how_much_to_think(picky_server, thinking, sent
 
 @pytest.mark.parametrize("unknown, refusal, works", [
     ({"reasoning_effort"}, 422, {"chat_template_kwargs": {"enable_thinking": False}}),
-    ({"chat_template_kwargs"}, 400, {"reasoning_effort": "none"}), ({"reasoning_effort", "chat_template_kwargs"}, 400, {})])
+    ({"chat_template_kwargs"}, 400, {"reasoning_effort": "none"}),
+    ({"none"}, 400, {"reasoning_effort": "low", "chat_template_kwargs": {"enable_thinking": False}}),   # no off
+    ({"none", "chat_template_kwargs"}, 400, {"reasoning_effort": "low"}),
+    ({"reasoning_effort", "chat_template_kwargs"}, 400, {})])
 def test_a_server_that_refuses_a_thinking_field_is_asked_without_it(picky_server, unknown, refusal, works):
     picky_server.unknown, picky_server.refusal = unknown, refusal
     for _ in range(2):
@@ -391,3 +443,108 @@ def test_the_server_is_asked_with_its_own_id(picky_server):
     for name in ("Qwen3.8-Flash-Next Q2_0", "q2_0"):          # by its id too: runs from before, or typed in a terminal
         assert picky_server.backend.chat(name, QUESTION, GenOptions(thinking="off")).content == "42"
         assert picky_server.model == "q2_0"
+
+
+def test_no_off_switch_does_not_cost_the_levels(picky_server):
+    picky_server.unknown = {"none"}
+    for thinking in ("off", "high"):
+        assert picky_server.backend.chat("m", QUESTION, GenOptions(thinking=thinking)).content == "42"
+    assert picky_server.asked[-1]["reasoning_effort"] == "high"
+
+
+# What the engines answer, from their documentation and source:
+# (model list, their other pages, name here, label if not the same, context, quant, GB)
+LLAMA = {"id": "../models/Llama-3.1-8B-Q4_K_M.gguf", "object": "model", "owned_by": "llamacpp",
+         "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+         "meta": {"n_ctx": 8192, "n_ctx_train": 131072, "size": 4912898304, "ftype": "Q4_K - Medium"}}
+LMS = {"id": "gemma-4-26b", "object": "model", "owned_by": "organization_owner"}
+LMS_V1 = {"type": "llm", "key": "gemma-4-26b", "display_name": "Gemma 4 26B", "size_bytes": 17990911801,
+          "quantization": {"name": "Q4_K_M"}, "loaded_instances": [], "max_context_length": 262144,
+          "capabilities": {"vision": True, "reasoning": {"allowed_options": ["off", "on"], "default": "on"}}}
+LMS_V0 = {"id": "gemma-4-26b", "type": "vlm", "quantization": "4bit", "state": "loaded", "max_context_length": 32768}
+ENGINES = {
+    "strata": ([STRATA], {}, "Qwen3.8-Flash-Next Q2_0", None, "128k ctx", "Q2_0", 0),
+    "llama.cpp": ([LLAMA], {}, LLAMA["id"], "Llama-3.1-8B-Q4_K_M", "8k ctx", "Q4_K_M", 4),
+    "llama.cpp --alias": ([{**LLAMA, "id": "mine"}], {"/props": {"model_path": "C:\\m\\Qwen3-8B-UD-Q4_K_XL-00001-of-00002.gguf"}},
+                          "Qwen3-8B-UD-Q4_K_XL", None, "8k ctx", "UD-Q4_K_XL", 4),
+    "llama.cpp, still loading": ([{**LLAMA, "id": "mine", "meta": None}], {}, "mine", None, "", "", 0),
+    "llama.cpp router": ([{"id": "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M", "status": {"value": "loaded"}}], {},
+                         "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M", None, "", "Q4_K_M", 0),
+    "vllm": ([{"id": "Qwen/Qwen3-8B-AWQ", "root": "Qwen/Qwen3-8B-AWQ", "parent": None, "max_model_len": 40960}], {},
+             "Qwen/Qwen3-8B-AWQ", None, "40k ctx", "AWQ", 0),
+    "vllm --served-model-name": ([{"id": "main", "root": "Qwen/Qwen3-8B-FP8", "parent": None, "max_model_len": 40960}], {},
+                                 "Qwen/Qwen3-8B-FP8", None, "40k ctx", "FP8", 0),
+    "vllm, a LoRA": ([{"id": "sql", "root": "me/sql-lora", "parent": "Qwen/Qwen3-8B", "max_model_len": None}], {},
+                     "sql", None, "", "", 0),
+    "vllm, a folder": ([{"id": "main", "root": "/data/qwen", "max_model_len": 4096}], {}, "main", None, "4k ctx", "", 0),
+    "lm studio": ([LMS], {"/api/v1/models": {"models": [LMS_V1]}}, "Gemma 4 26B", None, "256k ctx", "Q4_K_M", 16),
+    "lm studio, loaded": ([LMS], {"/api/v1/models": {"models": [
+        {**LMS_V1, "loaded_instances": [{"config": {"context_length": 4096}}]}]}}, "Gemma 4 26B", None, "4k ctx", "Q4_K_M", 16),
+    "lm studio before 0.4": ([LMS], {"/api/v0/models": {"data": [LMS_V0]}}, "gemma-4-26b", None, "32k ctx", "4bit", 0),
+    "tabbyapi": ([{"id": "Qwen3-8B-exl3-4bit", "parameters": {"max_seq_len": 16384}}], {},
+                 "Qwen3-8B-exl3-4bit", None, "16k ctx", "4bit", 0),
+    "koboldcpp": ([{"id": "koboldcpp/Qwen3-8B-Q5_K_S", "root": "koboldcpp"}], {},
+                  "koboldcpp/Qwen3-8B-Q5_K_S", None, "", "Q5_K_S", 0),
+    "only an id": ([{"id": "model"}], {}, "model", None, "", "", 0),
+}
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_every_engine_says_what_it_runs(picky_server, engine):
+    picky_server.models, picky_server.pages, name, label, context, quant, gb = ENGINES[engine]
+    asked_as = picky_server.models[0]["id"]
+    m, = picky_server.backend.list_models()
+    assert (m.id, m.label, m.params, m.quant, m.size_bytes >> 30) == (name, label or name, context, quant, gb)
+    assert m.loaded == (engine in ("llama.cpp router", "lm studio, loaded", "lm studio before 0.4"))
+    picky_server.backend.chat(name, QUESTION, GenOptions(thinking="off"))
+    assert picky_server.model == asked_as
+
+
+def test_models_that_cannot_chat_are_not_listed(picky_server):
+    picky_server.models = [LMS, {"id": "nomic"}, {"id": "voice", "architecture": {"output_modalities": ["audio"]}}]
+    picky_server.pages = {"/api/v1/models": {"models": [LMS_V1, {"type": "embedding", "key": "nomic"}]}}
+    assert [m.id for m in picky_server.backend.list_models()] == ["Gemma 4 26B"]
+
+
+@pytest.mark.parametrize("options, off, high", [
+    (["off", "on"], {"enable_thinking": False}, {"enable_thinking": True}),
+    ([False, True], {"enable_thinking": False}, {"enable_thinking": True}),
+    (["low", "medium", "high"], {"reasoning_effort": "low"}, {"reasoning_effort": "high"}),
+    ([False, "low", "max"], {"enable_thinking": False}, {"enable_thinking": True, "reasoning_effort": "max"}),
+    ([True], {}, {"enable_thinking": True}), ([False], {}, {}), ([], None, None), (None, None, None), ("odd", None, None)])
+def test_the_thinking_controls_a_server_lists(options, off, high):
+    caps = caps_from_options(options)
+    assert (native_request("off", caps)[0], native_request("high", caps)[0]) == (off, high)
+
+
+def test_lm_studio_says_how_a_model_thinks(picky_server):
+    levels = {**LMS_V1, "capabilities": {"reasoning": {"allowed_options": ["low", "medium", "high"]}}}
+    picky_server.models, picky_server.pages = [LMS], {"/api/v1/models": {"models": [levels]}}
+    caps = picky_server.backend.reasoning_caps("Gemma 4 26B")
+    picky_server.backend.chat("Gemma 4 26B", QUESTION, GenOptions(thinking="off", native=native_request("off", caps)[0]))
+    assert picky_server.asked[-1]["reasoning_effort"] == "low"      # it can't be off
+
+
+@pytest.mark.parametrize("details, shown, context", [
+    ({"context_length": 32768, "parameter_size": "8B", "quantization_level": "Q4_K_M"}, {}, "32k ctx"),
+    ({"parameter_size": "8B", "quantization_level": "Q4_K_M"}, {"model_info": {"qwen3.context_length": 40960}}, "40k ctx"),
+    ({"quantization_level": "Q4_K_M"}, {}, "")])
+def test_ollama_says_what_it_runs(picky_server, details, shown, context):
+    picky_server.pages = {"/api/tags": {"models": [{"name": "qwen3:8b", "size": 1, "details": details}]}, "/api/show": shown}
+    with make_backend(BackendConfig("o", "ollama", picky_server.backend.base)) as b:
+        m, = b.list_models()
+        assert (m.id, m.params, m.quant) == ("qwen3:8b", context, "Q4_K_M")
+
+
+@pytest.mark.parametrize("values, thinking, think", [
+    (["low", "medium", "high"], "off", "low"), (["low", "medium", "high"], "high", "high"), ([False, True], "off", False),
+    ([False, True], "low", True), ([False], "high", None), (None, "off", False), (None, "medium", True)])
+def test_ollama_is_told_how_much_to_think(picky_server, monkeypatch, values, thinking, think):
+    picky_server.pages = {"/api/show": {"thinking": {"values": values}} if values else {}}
+    with make_backend(BackendConfig("o", "ollama", picky_server.backend.base)) as b:
+        native = native_request(thinking, b.reasoning_caps("m"))[0]
+        sent = []
+        stream = b.http.stream
+        monkeypatch.setattr(b.http, "stream", lambda *a, json, **k: (sent.append(json), stream(*a, json=json, **k))[1])
+        b.chat("m", QUESTION, GenOptions(thinking=thinking, native=native))
+    assert sent[0].get("think") == think and ("think" in sent[0]) == (think is not None)

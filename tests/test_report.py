@@ -1,3 +1,4 @@
+import os
 import time
 
 import pytest
@@ -62,6 +63,47 @@ def test_several_graphics_cards(monkeypatch, cards, gpu, memory):
     monkeypatch.setattr(hardware, "_nvidia", lambda *fields: cards)
     found = hardware.detect.__wrapped__()
     assert (found["gpu"], found["gpu_memory_gb"]) == (gpu, memory)
+
+
+def test_how_busy_a_linux_computer_is(monkeypatch):
+    files = {"/proc/stat": "cpu  100 0 100 700 100 0 0 0 0 0\ncpu0 1",
+             "/proc/meminfo": "MemTotal: 67108864 kB\nMemAvailable: 16777216 kB\n"}
+    monkeypatch.setattr(hardware, "_read", lambda path: files.get(path, ""))
+    monkeypatch.setattr(hardware, "_system", lambda: "Ubuntu 24.04")
+    cards = [["30", "4096", "8192", "50", "60"], ["50", "2048", "8192", "[N/A]", "40"]]
+    monkeypatch.setattr(hardware, "_nvidia", lambda *fields: cards)
+    usage = hardware.Usage()
+    first = usage.read()
+    assert first["cpu"] is None and (first["ram"], first["ram_used"]) == (64, 48)
+    files["/proc/stat"] = "cpu  130 0 130 730 110 0 0 0 0 0\ncpu0 1"      # 100 more, 40 of them at rest
+    now = usage.read()
+    assert now["cpu"] == pytest.approx(60) and now["threads"] == os.cpu_count()
+    assert (now["gpu"], now["vram_used"], now["vram"], now["watts"], now["degrees"]) == (40, 6, 16, 50, 60)
+
+
+@pytest.mark.parametrize("says, cpu, ram", [("echo '37 32 67108864 16777216'; sleep 5", 37, 64), ("exit 1", None, None)])
+def test_from_wsl_windows_is_asked(monkeypatch, tmp_path, says, cpu, ram):
+    asked = tmp_path / "powershell.exe"
+    asked.write_text(f"#!/bin/sh\necho x >> {tmp_path}/times\n{says}\n")
+    asked.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setattr(hardware, "_system", lambda: "Windows (WSL)")
+    monkeypatch.setattr(hardware, "_cards", dict)
+    usage = hardware.Usage()
+    for _ in range(20):
+        now = usage.read()
+        if now["cpu"] is not None:
+            break
+        time.sleep(0.05)
+    assert (now["cpu"], now["ram"]) == (cpu, ram)
+    assert (tmp_path / "times").read_text() == "x\n"        # once, also when it doesn't work
+    usage._windows.kill()
+
+
+def test_docker_on_windows_or_a_mac_only_sees_its_own_machine(monkeypatch):
+    monkeypatch.setattr(hardware, "_system", lambda: "macOS (Docker)")
+    monkeypatch.setattr(hardware, "_cards", dict)
+    assert set(hardware.Usage().read().values()) == {None}
 
 
 def test_a_server_elsewhere_never_gets_this_computers_hardware():

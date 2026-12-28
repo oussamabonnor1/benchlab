@@ -39,7 +39,7 @@ const MAKERS = [
 // One colour, so they take the colour of the text
 const PLAIN = new Set(["ai21", "grok", "ibm", "inkling", "kimi", "liquid", "llamacpp", "lmstudio", "nousresearch", "ollama", "openai", "server", "yi", "zai"]);
 // They repackage models without changing them
-const PACKERS = new Set(["unsloth", "lmstudio-community", "ggml-org", "bartowski", "mradermacher", "thebloke", "maziyarpanahi", "mlx-community", "quantfactory", "library"]);
+const PACKERS = new Set(["unsloth", "lmstudio-community", "ggml-org", "bartowski", "mradermacher", "thebloke", "maziyarpanahi", "mlx-community", "quantfactory", "library", "koboldcpp"]);
 const CHANGED = /uncensored|abliterat|heretic|decensor|unfiltered|jailbr/i;
 
 // Who made a model, and who changed it: {maker, by}

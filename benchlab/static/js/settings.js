@@ -93,7 +93,7 @@ function openServerForm(server) {
   }));
   $("#sv-cancel").onclick = closeDrawer;
   $("#sv-save").onclick = async (e) => {
-    const name = $("#sv-name").value.trim(), res = $("#sv-result"), button = e.currentTarget;
+    const name = $("#sv-name").value.trim().replace(/\s+/g, "-"), res = $("#sv-result"), button = e.currentTarget;
     if (nameTaken(name)) { res.innerHTML = '<span class="bad">That name is taken.</span>'; return; }
     let saved;
     button.disabled = true;
