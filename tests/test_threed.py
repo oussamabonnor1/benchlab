@@ -226,7 +226,20 @@ def test_a_game_is_watched_until_something_happens(browser):
         assert g.score == 1, f"{key}: {g.detail}"
 
 
+def test_obstacles_kept_under_the_road_and_lamps_beside_it(browser):
+    js = GOOD["runner"].replace("O.push(M(box(.8,.8,2),0xff5533,24,.4,0))",
+                                "const o=L.shift();o.position.set(24,.4,0);O.push(o)") \
+        .replace("(S.remove(o),false)", "(o.position.set(0,-50,0),L.push(o),false)") \
+        .replace("let O=[]", "const L=[1,2,3,4,5].map(()=>M(box(.8,.8,2),0xff5533,0,-50,0)),"
+                             "P=[0,9,18,27].map((x,i)=>M(box(.2,3,.2),0xffffff,x,1.5,i%2?3.5:-3.5));let O=[]") \
+        .replace("go(d=>{", "go(d=>{P.forEach(o=>{o.position.x-=9*d;if(o.position.x<-9)o.position.x+=36});")
+    assert js.count("L.") == 2 and "P.forEach" in js
+    g = grade("runner", PRE + js)
+    assert g.score == 1, g.detail
+
+
 @pytest.mark.parametrize("key, old, new, missing", [
+    ("runner", "24,.4,0)", "24,.4,(window.n=(window.n||0)+1)%2*2.4)", "obstacles come straight at the player"),
     ("runner", "score++;", "", "the score goes up"),
     ("bricks", "S.remove(k);vy*=-1;score++;show();break", "vy*=-1;break", "bricks get destroyed"),
     ("catch", "score++;show()", "", "a caught ball gives a point"),
@@ -283,6 +296,9 @@ def test_checks_are_read_back_from_a_saved_grade():
     assert [c for c, ok in checks if not ok] == ["up arrow moves a paddle away or up"] and len(checks) == 7
     checks = BENCH.checks("catch", "Catch the falling fruit: 7 of 7 checks: everything works")      # before the points
     assert len(checks) == 7
+    old = BENCH.checks("runner", "Endless runner: 7 of 7 checks: everything works")     # before it looked at the obstacles
+    new = BENCH.checks("runner", "Endless runner: 7 of 8 checks. Missing: obstacles come straight at the player")
+    assert len(old) == 7 and all(ok for _, ok in old) and len(new) == 8 and sum(ok for _, ok in new) == 7
 
 
 @pytest.mark.parametrize("text", ["http://three" * 2400, '<script type="importmap"' * 1200, "<script>" * 3500,

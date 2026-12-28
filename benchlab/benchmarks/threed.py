@@ -488,8 +488,9 @@ def _turns(s) -> bool:
 
 
 task("runner", "Endless runner",
-     "an endless runner: the player's box stays in place while obstacles rush towards it along a road. The space bar "
-     "makes it jump over them; it falls back down by gravity. The score goes up as long as the player survives." + GAME,
+     "an endless runner: the player's box stays in place while obstacles rush towards it along a road. Every obstacle "
+     "comes straight at the player and hits it unless it jumps. The space bar makes it jump over them; it falls back "
+     "down by gravity. The score goes up as long as the player survives." + GAME,
      [("wait", 0.6), ("snap", "a"), ("wait", 0.4), ("snap", "b"), ("shot",), ("press", "Space"), ("wait", 0.15),
       ("snap", "j1"), ("wait", 0.15), ("snap", "j2"), ("wait", 0.15), ("snap", "j3"), ("wait", 1.3), ("snap", "c"),
       ("play", "p", 20.0, "jump"), ("play", "q", 14.0, "Space", True)],
@@ -497,6 +498,7 @@ task("runner", "Endless runner",
      ("things rush by",
       lambda s: any(math.hypot(a["pos"][0] - b["pos"][0], a["pos"][2] - b["pos"][2]) > 0.3
                     for x, y in steps_of(s) for a, b in pairs(x, y))),
+     ("obstacles come straight at the player", lambda s: _in_its_way(s)),
      ("space makes it jump",
       lambda s: any(o["id"] not in {x["id"] for x, _ in went(s["a"], s["b"], 1, 1, 0.05)}
                     for j in ("j1", "j2", "j3") for o, _ in went(s["b"], s[j], 1, 1, 0.25))),
@@ -506,16 +508,44 @@ task("runner", "Endless runner",
      ("the score goes up", score_rises))
 
 
+def _jumper(s, aside=math.inf) -> set:
+    """What goes up after the space bar. aside: how far it may move over the ground meanwhile."""
+    return {o["id"] for j in ("j1", "j2", "j3") for o, q in went(s["b"], s[j], 1, 1, 0.25)
+            if math.hypot(q["pos"][0] - o["pos"][0], q["pos"][2] - o["pos"][2]) < aside}
+
+
+def _in_its_way(s) -> bool:
+    """Of what rushes by on the road, nearly everything would hit a player that doesn't jump. Trees and lamps beside the
+    road may pass."""
+    jumper = _jumper(s, 0.05)               # straight up: an obstacle kept under the road until it's needed comes up too
+    me = [o for o in s["b"]["objs"] if o["id"] in jumper]
+    rush = [(a, abs(b["pos"][0] - a["pos"][0]), abs(b["pos"][2] - a["pos"][2])) for x, y in steps_of(s) for a, b in pairs(x, y)
+            if a["id"] not in jumper and not flat(a) and not a["line"]]
+    rush = [r for r in rush if math.hypot(*r[1:]) > 0.3]
+    if not me or not rush:
+        return False
+    side = 2 if sum(r[1] for r in rush) > sum(r[2] for r in rush) else 0         # across the road
+    left, right = min(o["min"][side] for o in me), max(o["max"][side] for o in me)
+    low, high = min(o["min"][1] for o in me), max(o["max"][1] for o in me)
+    wide = right - left
+    roads = [o for o in s["b"]["objs"] if flat(o) and o["size"][side] > 1.2 * wide
+             and o["min"][side] <= (left + right) / 2 <= o["max"][side]]
+    road = min(roads, key=lambda o: o["size"][side], default={"min": [left - 4 * wide] * 3, "max": [right + 4 * wide] * 3})
+    coming = {o["id"]: o["min"][side] < right and o["max"][side] > left for o, *_ in rush
+              if road["min"][side] < o["pos"][side] < road["max"][side] and o["min"][1] < high and o["max"][1] > low + 0.15}
+    return sum(coming.values()) >= max(1, 0.8 * len(coming))
+
+
 def _lands(s) -> bool:
     ground = {o["id"]: o["pos"][1] for o in s["b"]["objs"]}
-    up = {o["id"] for j in ("j1", "j2", "j3") for o, _ in went(s["b"], s[j], 1, 1, 0.25)}
+    up = _jumper(s)
     return any(o["id"] in up and abs(o["pos"][1] - ground[o["id"]]) < 0.1 for o in s["c"]["objs"])
 
 
 BY_KEY = {t[0]: t for t in TASKS}
 # Grades saved by earlier versions know a check by its old name, or don't have it yet
 RENAMED = {"up arrow moves a paddle;": "up arrow moves a paddle away or up;"}
-ADDED = {"a caught ball gives a point"}
+ADDED = {"a caught ball gives a point", "obstacles come straight at the player"}
 NO_ERRORS, CUT_OFF = "runs without errors", " (the answer was cut off: too long)"
 
 
