@@ -4,6 +4,7 @@ from __future__ import annotations
 import statistics
 from collections import defaultdict
 
+from .backends.base import quant_in
 from .core import CATEGORIES, REGISTRY, RETIRED, wilson_interval
 from .db import time_taken
 
@@ -142,7 +143,9 @@ def run_report(db, run_id: int) -> dict:
         mine = by_model.get(m["model"], [])
         card = summarize(mine)
         card["speed"].update(hardware=run["hardware"] or None, **_effort(run, m["model"], mine))
-        card.update({"model": m["model"], "status": m["status"], "info": m["info"]})
+        # a run from before the quantization was kept, or a server that doesn't tell: the model's name often does
+        info = {**m["info"], "gguf_variant": m["info"].get("gguf_variant") or quant_in(m["model"])}
+        card.update({"model": m["model"], "status": m["status"], "info": info})
         models.append(card)
     models.sort(key=lambda c: -(c["overall"] or -1))
     return {"run": run, "models": models}

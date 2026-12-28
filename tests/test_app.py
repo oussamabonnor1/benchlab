@@ -22,6 +22,7 @@ from benchlab.config import BackendConfig
 from benchlab.core import REGISTRY, ModelResponse
 from benchlab.db import DB
 from benchlab.hardware import GpuSampler
+from benchlab.report import run_report
 from benchlab.runner import GIVE_UP_AFTER, RunConfig, Runner, _tidy, _whole, shot_path
 from benchlab.server import create_app
 
@@ -324,6 +325,18 @@ def test_other_changes_keep_the_key_from_the_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("BENCHLAB_B_URL", "http://127.0.0.1:7")          # an address of its own: the two belong together
     b = config.load_settings().backends[0]
     assert (b.base_url, b.api_key) == ("http://127.0.0.1:7", "secret")
+
+
+def test_a_run_from_before_quants_were_kept_takes_it_from_the_name():
+    class Old:
+        def __init__(self, info):
+            models = [{"model": "Next Q2_0", "status": "done", "info": info}]
+            self.run = lambda _id: {"config": {}, "hardware": None, "models": models}
+
+        def results(self, run_id):
+            return []
+    assert run_report(Old({}), 1)["models"][0]["info"]["gguf_variant"] == "Q2_0"
+    assert run_report(Old({"gguf_variant": "UD-Q4_K_XL"}), 1)["models"][0]["info"]["gguf_variant"] == "UD-Q4_K_XL"
 
 
 def test_a_leaderboard_row_is_one_run(client, model_server):

@@ -10,7 +10,7 @@ import pytest
 
 from benchlab import hardware
 from benchlab.backends import BackendError, make_backend
-from benchlab.backends.base import GenOptions, ModelInfo, Writing, split_thinking
+from benchlab.backends.base import GenOptions, ModelInfo, Writing, quant_in, split_thinking
 from benchlab.backends.unsloth import UnslothBackend
 from benchlab.config import BackendConfig, clean_url
 from benchlab.core import Item
@@ -348,6 +348,65 @@ def test_a_loaded_model_says_its_context_and_quant(picky_server):
     assert picky_server.backend.context == 131072
 
 
+@pytest.mark.parametrize("open_with, posted", [
+    ([], [("load", 15000)]),
+    ([131072], [("unload", "copy-0"), ("load", 15000)]),
+    ([15000, 4096], [("unload", "copy-0"), ("unload", "copy-1"), ("load", 15000)]),
+    ([15000], [])])         # it's right already
+def test_lm_studio_loads_with_room_for_this_run(picky_server, open_with, posted):
+    copies = [{"id": f"copy-{i}", "config": {"context_length": n}} for i, n in enumerate(open_with)]
+    picky_server.models = [LMS]
+    picky_server.pages = {"/api/v1/models": {"models": [{**LMS_V1, "loaded_instances": copies}]},
+                          "/api/v1/models/load": {"instance_id": "gemma-4-26b"}, "/api/v1/models/unload": {"instance_id": "x"}}
+    picky_server.backend.prepare("Gemma 4 26B", log=lambda _: None, context=15000)
+    assert [(what, x.get("context_length") or x["instance_id"]) for what, x in picky_server.posted] == posted
+    assert all(x["model"] == "gemma-4-26b" for what, x in picky_server.posted if what == "load")
+    picky_server.posted.clear()
+    picky_server.backend.release("Gemma 4 26B")             # only what Bench Lab opened is closed again
+    assert picky_server.posted == ([("unload", {"instance_id": "gemma-4-26b"})] if posted else [])
+
+
+def test_lm_studio_never_gets_more_than_the_model_can(picky_server):
+    picky_server.models = [LMS]
+    picky_server.pages = {"/api/v1/models": {"models": [{**LMS_V1, "max_context_length": 8192}]}, "/api/v1/models/load": {"a": 1}}
+    picky_server.backend.prepare("Gemma 4 26B", log=lambda _: None, context=15000)
+    assert picky_server.posted == [("load", {"model": "gemma-4-26b", "context_length": 8192})]
+
+
+def test_an_lm_studio_that_refuses_to_load_is_still_asked(picky_server):
+    picky_server.models, picky_server.pages, log = [LMS], {"/api/v1/models": {"models": [LMS_V1]}}, []
+    picky_server.unknown = {"context_length"}               # refuses the load, and answers questions
+    assert picky_server.backend.prepare("Gemma 4 26B", log=log.append, context=15000)["load_seconds"] >= 0
+    assert "could not set its context to 15,000" in log[0]
+
+
+@pytest.mark.parametrize("need, said", [(15000, "The scores stay right"), (100000, None), (200000, "long questions may fail")])
+def test_a_context_that_does_not_suit_the_run_is_said(picky_server, need, said):
+    picky_server.models, log = [{**STRATA, "owned_by": "strata"}], []         # open with 131,072
+    picky_server.backend.prepare("Qwen3.8-Flash-Next Q2_0", log=log.append, context=need)
+    assert [said in x and "131,072" in x for x in log] == ([True] if said else [])
+
+
+@pytest.mark.parametrize("name, quant", [
+    ("Qwen3.8-Flash-Next Q2_0", "Q2_0"), ("Mistral 5 Nano NemoChonk-Nano-95B-A7B Ultra", "MXFP4"), ("nemochonk-ultra", "MXFP4"),
+    ("org/gemma-4-26B-A4B-it-UD-Q8_K_XL.gguf", "UD-Q8_K_XL"), ("qwen4-35b-a3b-gsq-rco-iq3_s", "IQ3_S"),
+    ("mlx-community/Qwen3-8B-4bit", "4bit"), ("turboderp/Qwen3-8B-exl3-4.25bpw", "4.25bpw"), ("nvidia/Qwen3-8B-NVFP4", "NVFP4"),
+    ("Qwen/Qwen3-8B-GPTQ-Int4", "INT4"), ("koboldcpp/Qwen3-8B-Q4_K_M", "Q4_K_M"), ("Qwen/Qwen3-8B", ""), ("gpt-oss-20b", ""),
+    ("Gemma-4-E4B-Uncensored-HauhauCS-Aggressive", ""), ("Phi Ultra", "")])
+def test_the_quantization_in_a_name(name, quant):
+    assert quant_in(name) == quant
+
+
+@pytest.mark.parametrize("id, quant", [
+    ("nemochonk-ultra", "MXFP4"), ("nemochonk-compact", "Compact"), ("inkling-2-mini-sq-20", "SQ-20"), ("gyro-gyro-s", "Gyro-S"),
+    ("qwen4-35b-a3b-ultra", "Ultra"), ("iq2_xs", "IQ2_XS"), ("something-new", "")])
+def test_strata_packs_say_what_they_are(picky_server, id, quant):
+    picky_server.models = [{**STRATA, "id": id, "owned_by": "strata", "meta": {"label": f"Some name {id.split('-')[-1]}"}}]
+    if id.startswith("nemochonk"):
+        picky_server.models[0]["meta"]["label"] = f"Mistral 5 Nano {id}"
+    assert picky_server.backend.list_models()[0].quant == quant
+
+
 def test_nothing_live_once_the_run_has_closed_the_server():
     with UnslothBackend(BackendConfig("x", "unsloth", "http://127.0.0.1:9", api_key="secret")) as backend:
         pass
@@ -369,7 +428,10 @@ def picky_server():
         def do_POST(self):
             asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if self.path in self.server.pages:
+                self.server.posted.append((self.path.split("/")[-1], asked))
                 return self.do_GET()
+            if self.path.endswith("/load"):
+                asked["messages"] = [{"content": ""}]
             self.server.model = asked["model"]
             self.server.asked.append({k: asked[k] for k in ("reasoning_effort", "chat_template_kwargs") if k in asked})
             refuse = self.server.unknown & {*asked, asked.get("reasoning_effort")} or "long" in asked["messages"][0]["content"]
@@ -384,6 +446,7 @@ def picky_server():
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Picky)
     server.asked, server.unknown, server.refusal, server.models, server.pages = [], set(), 400, [], {}
+    server.posted = []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     with make_backend(BackendConfig("x", "openai", f"http://127.0.0.1:{server.server_port}")) as server.backend:
         yield server

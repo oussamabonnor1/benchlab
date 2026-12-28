@@ -1,11 +1,12 @@
 // The New run page: server, profile, thinking, models, then start now or schedule.
-import { $, $$, api, backendKind, backendUrl, CFG, effLabel, effLevels, esc, fmtDur, fmtSoon, latest, loadResults, modelNote, pct, plural, profileLabel, profileTotal, readStore, reloadConfig, S, shortName, shownLevel } from "./core.js";
+import { $, $$, api, backendKind, backendUrl, CFG, effLabel, effLevels, esc, fmtDur, fmtSoon, latest, loadResults, modelNote, pct, plural, profileLabel, profileTotal, quantTip, readStore, reloadConfig, S, shortName, shownLevel } from "./core.js";
 import { madeBy, modelLogo, namesHtml, serverApp, serverLogo } from "./logos.js";
 import { closeDrawer, effMark, ICONS, openDrawer, profileMark, questionInputs, skeleton, tip, toast } from "./ui.js";
 import { shownRuns } from "./ranking.js";
 import { go, onPage } from "./nav.js";
 import { showNext } from "./live.js";
 
+const LAST = "benchlab.server";      // the one this browser used last: the page opens on it
 const GUESS_TPS = 60; // speed assumed for a model that was never tested
 const run = { backend: null, profile: "light", effort: "off", selected: new Set(), override: {}, off: new Set() }; // override, off: per benchmark
 let models = [], sort = { k: "model", dir: 1 }, plan = null;
@@ -16,7 +17,7 @@ let wired = false;
 function wire() {
   wired = true;
   setInterval(checkServer, 5000);
-  $("#nr-backend").onchange = (e) => { run.backend = e.target.value; showServer(); run.selected.clear(); models = []; setTrouble(null); $("#nr-model-filter").value = ""; loadModels(); };
+  $("#nr-backend").onchange = (e) => { run.backend = e.target.value; keepServer(); showServer(); run.selected.clear(); models = []; setTrouble(null); $("#nr-model-filter").value = ""; loadModels(); };
   $("#nr-seed").onchange = $("#nr-conc").onchange = updatePlan;
   const levels = effLevels();
   $("#nr-effort").insertAdjacentHTML("beforeend", levels.map((k) => `<button type="button" data-e="${esc(k)}" role="radio" title="${esc(effLabel(k))}"></button>`).join(""));
@@ -44,7 +45,7 @@ export async function loadNewRun({ copyOf } = {}) {
   const servers = CFG.backends.filter((b) => b.enabled), known = (name) => servers.some((b) => b.name === name);
   $("#nr-backend").innerHTML = servers.map((b) => `<option value="${esc(b.name)}" title="${esc(b.base_url)}">${esc(b.name)} · ${esc(b.base_url.replace(/^https?:\/\//, "").replace(/\/.*$/, ""))}</option>`).join("");
   if (copyOf) copySettings(copyOf);
-  if (!known(run.backend)) run.backend = servers[0]?.name ?? null;
+  if (!known(run.backend)) run.backend = [readStore(LAST), servers[0]?.name].find(known) ?? null;
   $("#nr-backend").value = run.backend;
   showServer();
   if (!CFG.profiles[run.profile]) run.profile = "light";
@@ -57,11 +58,12 @@ export async function loadNewRun({ copyOf } = {}) {
   $("#nr-models").innerHTML = '<div class="empty">No servers yet. <a href="#" data-goto="settings" data-section="set-servers">Add one in Settings</a> to see its models here.</div>';
   updatePlan();
 }
+const keepServer = () => localStorage.setItem(LAST, JSON.stringify(run.backend));
 const showServer = () => { $("#nr-backend-logo").innerHTML = run.backend ? serverLogo(run.backend) : ""; };
 function renderSettings() { setEffort(run.effort, true); renderProfiles(); showEdited(); }
 
 function copySettings({ id, config: cfg }) {
-  if (CFG.backends.some((b) => b.name === cfg.backend && b.enabled)) run.backend = cfg.backend;
+  if (CFG.backends.some((b) => b.name === cfg.backend && b.enabled)) { run.backend = cfg.backend; keepServer(); }
   run.selected = new Set(cfg.models || []);
   run.profile = CFG.profiles[cfg.profile] ? cfg.profile : "light";
   run.effort = effLevels().includes(cfg.thinking) ? cfg.thinking : cfg.thinking === "on" ? "medium" : "off";
@@ -249,7 +251,7 @@ function modelRow(m) {
     <td class="ck"><input type="checkbox" data-id="${esc(m.id)}" ${on ? "checked" : ""} ${partial ? "disabled" : ""} aria-label="${esc(label)}"></td>
     <td class="nm">${modelLogo(m.id)}<span>${esc(label)}</span>${m.extra?.source === "lmstudio" ? '<span class="src">LM Studio</span>' : ""}${m.loaded ? ' <span class="badge">loaded</span>' : ""}${partial ? ' <span class="badge">incomplete</span>' : ""}${publisher ? `<span class="by">${esc(publisher)}</span>` : ""}</td>
     <td class="meta">${esc((m.params || "").replace(/\s*ctx$/, ""))}${m.size_bytes ? `<span class="sub">${(m.size_bytes / 2 ** 30).toFixed(1)} GB</span>` : ""}</td>
-    <td class="meta">${esc(m.quant)}</td>
+    <td class="meta">${m.quant ? `<span ${tip(quantTip(m.quant))}>${esc(m.quant)}</span>` : ""}</td>
     <td>${thinkTag(m.id) || '<span class="muted small">—</span>'}</td>
     <td class="num">${best ? `<span class="nr-score">${effMark(shownLevel(best))}<b>${pct(best.overall)}</b></span>` : '<span class="muted small">not tested</span>'}</td>
     <td class="num nr-time" data-time="${esc(m.id)}">${fmtModelTime(m.id)}</td></tr>`;

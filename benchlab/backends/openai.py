@@ -1,6 +1,7 @@
 """Any server that speaks OpenAI's API (LM Studio, llama.cpp server, vLLM, ...)."""
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import threading
@@ -30,8 +31,12 @@ from .base import (
 )
 
 # How much a model can read at once, as the different servers call it. The first ones are what it was loaded with.
-CONTEXT = ("loaded_context", "context_length", "n_ctx", "max_model_len", "max_seq_len", "context_window", "max_context_length",
-           "n_ctx_train")
+OPEN_WITH = ("loaded_context", "context_length", "n_ctx", "max_model_len", "max_seq_len", "context_window")
+CONTEXT = (*OPEN_WITH, "max_context_length", "n_ctx_train")
+
+
+# Strata's own packs mix several quantizations, so they go by a name instead
+STRATA_PACK = re.compile(r"(?:^|-)(gyro-[sm]|sq-\d+|ultra|compact|balanced)$")
 
 
 def _first(m: dict, *keys: str):
@@ -53,6 +58,7 @@ class OpenAIBackend(Backend):
         super().__init__(cfg)
         self.listed: dict[str, dict] | None = None      # {name here: what the server says about it}, once it was asked
         self.context: int | None = None                 # of the loaded model
+        self.opened: dict[str, str] = {}                # {model: what LM Studio calls the copy we had it load}
         self.took: dict[tuple, dict] = {}               # the way of asking for more or less thinking that each model took
 
     def ping(self) -> dict:
@@ -110,6 +116,8 @@ class OpenAIBackend(Backend):
         quant, size = _first(m, "quantization", "quant"), _first(m, "size_bytes", "size")
         if not isinstance(quant, str):
             quant = quant_in(name) or quant_in(m["id"]) or quant_in(str(_first(m, "ftype")))
+            if not quant and m.get("owned_by") == "strata" and (pack := STRATA_PACK.search(m["id"])):
+                quant = pack[1].upper() if pack[1].startswith("sq") else pack[1].title()
         return ModelInfo(id=name, backend=self.cfg.name, label=_file_name(name) if re.search(r"\.gguf$", name, re.I) else name,
                          params=context_text(_first(m, *CONTEXT)), quant=quant, size_bytes=size if isinstance(size, int) else 0,
                          loaded="loaded" in (m.get("state"), a_dict(m.get("status")).get("value")) or bool(m.get("loaded")),
@@ -140,11 +148,50 @@ class OpenAIBackend(Backend):
         """What the server calls it."""
         return self._known(model).get("id", model)
 
+    def _open(self, model: str, log, context: int) -> None:
+        """Have LM Studio load the model with room for this run and no more: too little cuts the long questions off, and too
+        much takes graphics memory from the model. The other servers fix this when they start."""
+        self.listed = None                          # what's open can have changed since
+        about = self._known(model)
+        copies, want = about.get("loaded_instances"), min(context, tokens(about.get("max_context_length")) or context)
+        if not want or not isinstance(copies, list):
+            return
+        copies = [c for c in map(a_dict, copies) if isinstance(c.get("id"), str)]
+        if len(copies) == 1 and a_dict(copies[0].get("config")).get("context_length") == want:
+            return
+        try:
+            for copy in copies:
+                log(f"{model} was already open (context {tokens(a_dict(copy.get('config')).get('context_length')):,}): "
+                    f"reloading it with context {want:,}")
+                self.check(self.http.post(self.base + "/api/v1/models/unload", json={"instance_id": copy["id"]},
+                                          timeout=patient(120)))
+            r = self.http.post(self.base + "/api/v1/models/load", json={"model": about["key"], "context_length": want},
+                               timeout=patient(self.cfg.load_timeout))
+            self.check(r)
+            self.opened[model] = str(a_dict(r.json()).get("instance_id") or about["key"])
+        except (httpx.HTTPError, BackendError, ValueError) as e:      # the first question makes it load it its own way
+            log(f"⚠ {model}: could not set its context to {want:,} ({e})")
+
+    def release(self, model: str) -> None:
+        if copy := self.opened.pop(model, None):
+            with contextlib.suppress(httpx.HTTPError):
+                self.http.post(self.base + "/api/v1/models/unload", json={"instance_id": copy}, timeout=patient(60))
+
     def prepare(self, model: str, log=print, context: int = 0, cancel=None) -> dict:
-        info = super().prepare(model, log, context, cancel)
+        t0 = time.time()
+        context = context or self.cfg.load_context or 0
+        self._open(model, log, context)
+        info = super().prepare(model, log, context, cancel) | {"load_seconds": round(time.time() - t0, 2)}
         self.listed = None              # some servers only know the context now that the model is loaded
         about = self._known(model)
         self.context = tokens(_first(about, *CONTEXT)) or None
+        now = tokens(_first(about, *OPEN_WITH))
+        if now and context and now < context:
+            log(f"⚠ {model} is open with context {now:,}, and this run can need {context:,}: long questions may fail. "
+                f"To change it, load the model again in {self.cfg.name}")
+        elif context and now >= 2 * context:
+            log(f"{model} is open with context {now:,}, and this run needs {context:,}. The scores stay right, but it can be "
+                f"slower. To change it, load the model again in {self.cfg.name}")
         quant = self.describe(model, about).quant if about else ""
         return info | ({"context_length": self.context} if self.context else {}) | ({"gguf_variant": quant} if quant else {})
 

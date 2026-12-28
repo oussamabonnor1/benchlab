@@ -1,5 +1,5 @@
 // The rankings table, the same on the Leaderboard and on a run's page, and the score maths behind it.
-import { $, $$, benchInfo, benchName, CFG, effLabel, effTxt, esc, fmtDur, fmtTps, pct, plural, profileLabel, readStore, S, shortName, shortQuant, shownLevel, ucShort } from "./core.js";
+import { $, $$, benchInfo, benchName, CFG, effLabel, effTxt, esc, fmtDur, fmtTps, pct, plural, profileLabel, quantTip, readStore, S, shortName, shortQuant, shownLevel, ucShort } from "./core.js";
 import { modelLogo } from "./logos.js";
 import { openBenchmark } from "./benchmarks.js";
 import { computerLines, computerTip } from "./hardware.js";
@@ -136,7 +136,7 @@ function questionsText(r, pc, column) {
   const going = r.status !== "done" && r.planned > r.speed.items, [n, all] = going ? [r.speed.items, r.planned] : [pc?.items, pc?.maxItems];
   return all ? `<span class="so-far s-${r.status && r.status !== "done" ? esc(r.status) : "partial"}" ${tip(pc ? partialTip(pc) : `${n} of ${all} questions so far`)}>${n.toLocaleString()} of ${all.toLocaleString()} q</span>` : asked;
 }
-const quantText = ({ info }) => info?.gguf_variant && `<span ${tip(`Quantization: ${info.gguf_variant}`)}>${esc(shortQuant(info.gguf_variant))}</span>`;
+const quantText = ({ info }) => info?.gguf_variant && `<span ${tip(quantTip(info.gguf_variant))}>${esc(shortQuant(info.gguf_variant))}</span>`;
 
 // rows: best first in this view (that order gives the rank).
 // uc: "overall" (one column per use case) or one use case (then one column per test).

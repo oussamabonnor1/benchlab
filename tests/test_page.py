@@ -1198,17 +1198,18 @@ def test_live_numbers(page, results):
     page.reload()
     page.locator("#lv-mosaic button.cell").first.wait_for()
     box = page.locator("#lv-now")
-    for text in ("26.5 tok/s", "25%", "3,639 of 14,696", "7.3 of 8 GB", "28 W · 43 °C", "57%", "70%", "writing · 1,110 tokens",
+    for text in ("26.5 tok/s", "25%", "3.6k / 14.4k", "7.3 of 8 GB", "28 W · 43 °C", "57%", "70%", "writing · 1,110 tokens",
                  "15% on the graphics card, 85% in memory", CODE):
         expect(box).to_contain_text(text)
     tiles = page.locator("#now-tiles > div")                        # every bar is as full as the number above it says
-    bars = tiles.evaluate_all("(all) => all.slice(1).map((x) => [x.children[0], x.querySelector('.now-v'), x.querySelector('i')])"
+    bars = tiles.evaluate_all("(all) => all.slice(2).map((x) => [x.children[0], x.querySelector('.now-v'), x.querySelector('i')])"
                               ".map(([name, value, bar]) => [name.textContent, value.textContent, bar.style.width])")
     assert bars == [[name, f"{x}%", f"{x}%"] for name, x in (
-        ("Context", 25), ("Processor", 57), ("Graphics card", 38), ("Graphics memory", 91), ("Memory", 70))]
+        ("CPU load", 57), ("GPU load", 38), ("VRAM", 91), ("RAM", 70))]
+    expect(page.locator(".now-ring .on")).to_have_attribute("stroke-dasharray", "24.8 200")
     check(page)
     now["guessed"] = True                                           # counted by Bench Lab, not said by the server
-    for text in ("~26.5 tok/s", "~3,639 of 14,696", "writing · ~1,110 tokens"):
+    for text in ("~26.5 tok/s", "~3.6k / 14.4k", "writing · ~1,110 tokens"):
         expect(box).to_contain_text(text)
     now["guessed"] = False
     now["answers"] = [{**LIVE["answers"][0], "id": "b", "text": "", "speed": None, "tokens": None}]
@@ -1218,7 +1219,7 @@ def test_live_numbers(page, results):
     drawn = page.locator(".now-line path:not(.zero)").get_attribute("d")
     assert drawn.count("M") == 1 and drawn.endswith(" 31.0") and "NaN" not in drawn      # one line, down at zero by now
     now |= {"on_gpu": None, "computer": dict.fromkeys(LIVE["computer"])}      # a Studio that says less
-    expect(box).not_to_contain_text("Graphics card")
+    expect(box).not_to_contain_text("GPU load")
     expect(box).not_to_contain_text("NaN")
     now.clear()                                                     # and one that says nothing any more
     expect(box).to_be_hidden()
@@ -1361,14 +1362,18 @@ def test_long_names_are_cut_in_the_rankings(page, results):
 def test_the_quant_comes_after_the_question_count(page, results):
     page.goto("/")
     row = page.evaluate("fetch('/api/leaderboard').then((r) => r.json())")[0]
-    quants = {"UD-Q4_K_XL": "Q4", "UD-Q8_K_XL": "Q8", "Q4_0": "Q4", "IQ2_XXS": "Q2", "MXFP4": "Q4", "BF16": "BF16", None: ""}
+    quants = {"UD-Q4_K_XL": "Q4", "UD-Q8_K_XL": "Q8", "Q4_0": "Q4", "IQ2_XXS": "IQ2", "MXFP4": "MXFP4",
+              "NVFP4": "NVFP4", "BF16": "BF16", "4.25bpw": "4.25bpw", "Compact": "Compact", None: ""}
     rows = [{**row, "model": f"local/model-{i}", "info": {**row["info"], "gguf_variant": q}} for i, q in enumerate(quants)]
     page.route("**/api/leaderboard", lambda r: r.fulfill(json=rows))
     page.reload()
     under = page.locator("#lb-table .of-run")
     expect(under).to_have_text([re.compile(rf" q{f' · {short}' if short else ''}$") for short in quants.values()])
     under.first.locator("span").last.hover()
-    expect(page.locator("#tooltip")).to_have_text("Quantization: UD-Q4_K_XL")
+    expect(page.locator("#tooltip")).to_have_text("Quantization: UD-Q4_K_XL. About 4 bits for each of the model's numbers.")
+    says = page.evaluate("(all) => import('/static/js/core.js').then((m) => all.map(m.quantTip))", [q for q in quants if q])
+    assert [q for q, text in zip(quants, says) if text == f"Quantization: {q}"] == [], "each one is explained"
+    assert "16 bits" in says[-3] and "Strata" in says[-1] and "smarter" in says[3]
     assert page.problems == []
 
 
@@ -1401,6 +1406,59 @@ def test_a_deleted_run_leaves_the_list(page, results):
     page.goto("/#/runs")
     page.click("#runs-list [data-del]")
     expect(page.locator("#runs-list tr.click")).to_have_count(0)
+    assert page.problems == []
+
+
+def test_a_run_can_be_deleted_from_its_own_page(page, results):
+    page.goto("/")
+    run = page.evaluate("fetch('/api/runs').then((r) => r.json())")[0]
+    runs, sure, refused, asked = [run], [False], [True], []
+
+    def delete(route):
+        if refused[0]:
+            return route.fulfill(status=409, json={"detail": "This run is in progress."})
+        runs.clear()
+        route.fulfill(json={})
+    page.route("**/api/runs", lambda r: r.fulfill(json=runs))
+    page.route(f"**/api/runs/{run['id']}", delete)
+    page.on("dialog", lambda d: (asked.append(d.message), d.accept() if sure[0] else d.dismiss()))
+    page.goto(f"/#/runs/{run['id']}")
+    page.click("#rd-del")                                           # changed your mind
+    assert len(asked) == 1 and "can't be undone" in asked[0] and runs
+    sure[0] = True
+    page.click("#rd-del")
+    expect(page.locator("#toast")).to_have_text("This run is in progress.")
+    expect(page.locator("#run-detail h1")).to_be_visible()
+    refused[0] = False
+    page.click("#rd-del")
+    expect(page.locator("#toast")).to_have_text(f"Run #{run['id']} deleted")
+    expect(page).to_have_url(re.compile(r"/#/runs$"))
+    expect(page.locator("#runs-list tr.click")).to_have_count(0)
+
+
+def test_new_run_opens_on_the_server_you_used_last(page):
+    page.goto("/")
+    config = page.evaluate("fetch('/api/config').then((r) => r.json())")
+    first = config["backends"][0]
+    config["backends"] = [first, {**first, "name": "second"}, {**first, "name": "third"}]
+    asked = []
+    page.route("**/api/config", lambda r: r.fulfill(json=config))
+    page.route("**/api/backends/*/*", lambda r: (asked.append(r.request.url.split("/")[5]),
+                                                 r.fulfill(json={"ok": True, "models": []})))
+    page.goto("/#/new-run")
+    page.reload()
+    server = page.locator("#nr-backend")
+    expect(server).to_have_value(first["name"])
+    server.select_option("second")
+    page.wait_for_timeout(200)
+    asked.clear()
+    page.reload()
+    expect(server).to_have_value("second")
+    page.wait_for_timeout(300)
+    assert set(asked) == {"second"}                                 # nothing waits for the first one
+    config["backends"].pop(1)                                       # it was removed in Settings
+    page.reload()
+    expect(server).to_have_value(first["name"])
     assert page.problems == []
 
 

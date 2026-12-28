@@ -38,6 +38,16 @@ const usage = (name, share, ...lines) => (known(share) ? tile(name, `${Math.roun
 const gb = (x) => x.toFixed(1).replace(".0", "");
 const full = (name, used, all) => (known(used) && all ? usage(name, (100 * used) / all, `${gb(used)} of ${gb(all)} GB`) : "");
 
+const short = (x) => (x < 1024 ? n(x) : `${(x / 1024).toFixed(1).replace(".0", "")}k`);
+
+// Three quarters of a circle, open at the bottom
+function ring(used, all, ab) {
+  const share = known(used) && all ? Math.min(100, (100 * used) / all) : null, arc = 'd="M21.7 78.3A40 40 0 1 1 78.3 78.3" pathLength="100"';
+  return `<div class="now-ring"><span class="now-l">Context</span><div><svg viewBox="4 4 92 82" aria-hidden="true"><path ${arc}/>${
+    share ? `<path class="on" ${arc} stroke-dasharray="${share.toFixed(1)} 200"/>` : ""}</svg><b class="now-v">${
+    known(share) ? `${Math.round(share)}%` : "–"}</b><span class="now-l">${all ? `${known(used) ? ab + short(used) : "–"} / ${short(all)}` : ""}</span></div></div>`;
+}
+
 // While nothing is being written, between two answers for example, the line rests on zero
 function line() {
   const top = Math.max(...speeds, 1) * 1.15, step = 160 / (Math.max(speeds.length, 20) - 1);
@@ -52,12 +62,10 @@ function render(state, { answers, computer: c, on_gpu: onGpu, guessed }) {
   speeds = [...speeds, speed].slice(-LONG);
   const used = first && known(first.read) ? first.read + (first.tokens || 0) : null;
   $("#now-doing").textContent = doing(state, answers, ab);
-  $("#now-tiles").innerHTML = `<div><span class="now-l">Speed</span><b class="now-v">${known(speed) ? `${ab}${speed.toFixed(1)} tok/s` : "–"}</b>${line()}</div>`
-    + (first?.context ? tile("Context", known(used) ? `${Math.round((100 * used) / first.context)}%` : "–", known(used) ? (100 * used) / first.context : 0,
-      `${known(used) ? ab + n(used) : "–"} of ${n(first.context)}`) : tile("Context", "–", 0))
-    + usage("Processor", c.cpu, known(c.threads) && `${n(c.threads)} threads`)
-    + usage("Graphics card", c.gpu, [known(c.watts) && `${Math.round(c.watts)} W`, known(c.degrees) && `${Math.round(c.degrees)} °C`].filter(Boolean).join(" · "))
-    + full("Graphics memory", c.vram_used, c.vram) + full("Memory", c.ram_used, c.ram);
+  $("#now-tiles").innerHTML = ring(used, first?.context, ab) + `<div class="now-speed"><span class="now-l">Speed</span><b class="now-v">${known(speed) ? `${ab}${speed.toFixed(1)} tok/s` : "–"}</b>${line()}</div>`
+    + usage("CPU load", c.cpu, known(c.threads) && `${n(c.threads)} threads`)
+    + usage("GPU load", c.gpu, [known(c.watts) && `${Math.round(c.watts)} W`, known(c.degrees) && `${Math.round(c.degrees)} °C`].filter(Boolean).join(" · "))
+    + full("VRAM", c.vram_used, c.vram) + full("RAM", c.ram_used, c.ram);
   const share = known(onGpu) ? Math.round(100 * onGpu) : null;
   $("#now-where").textContent = share == null ? "" : share === 100 ? "All of the model is on the graphics card"
     : `Model: ${share}% on the graphics card, ${100 - share}% in memory`;

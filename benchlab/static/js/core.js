@@ -89,8 +89,26 @@ export function shortName(model, backend, max = 40) {
   return q ? `${name} ${q}` : name;
 }
 
-// A file's compression as its number of bits: "Q4" for UD-Q4_K_XL, IQ4_XS or MXFP4. Others stay as they are (BF16).
-export const shortQuant = (v) => (v || "").replace(/^.*?(?:Q|MXFP)(\d+).*$/i, "Q$1");
+// A file's compression, without the size of its version: "Q4" for UD-Q4_K_XL, "IQ3" for IQ3_XXS. Others stay as they are (MXFP4).
+export const shortQuant = (v) => (v || "").replace(/^.*?\b(I?Q\d+).*$/i, "$1");
+// What it means, in a few words. The first that fits
+const QUANTS = [
+  [/^(?:BF|FP?)16$/i, () => "Not compressed: 16 bits for each of the model's numbers"],
+  [/^(?:F|FP)32$/i, () => "Not compressed: 32 bits for each of the model's numbers"],
+  [/^MXFP(\d+)/i, (n) => `About ${n} bits for each of the model's numbers, kept as small decimals. An open standard`],
+  [/^NVFP(\d+)/i, (n) => `About ${n} bits for each of the model's numbers, kept as small decimals. NVIDIA's own type, made for its newer cards`],
+  [/^FP?8$/i, () => "8 bits for each of the model's numbers, kept as small decimals"],
+  [/\bIQ(\d+)/i, (n) => `About ${n} bits for each of the model's numbers, packed in a smarter way that holds up better when very small`],
+  [/\bQ(\d+)/i, (n) => `About ${n} bits for each of the model's numbers`],
+  [/^(?:INT)?(\d+)-?(?:bit)?$/i, (n) => `About ${n} bits for each of the model's numbers`],
+  [/^([\d.]+)bpw$/i, (n) => `${n} bits for each of the model's numbers, on average`],
+  [/^(?:AWQ|GPTQ)$/i, () => "Usually 4 bits for each of the model's numbers"],
+  [/^(?:SQ-\d+|Gyro-[SM]|Ultra|Compact|Balanced)$/, () => "Strata's own mix of several types"],
+];
+export function quantTip(v) {
+  const [re, about] = QUANTS.find(([re]) => re.test(v)) || [];
+  return `Quantization: ${v}${about ? `. ${about(re.exec(v)[1])}.` : ""}`;
+}
 
 // ---------- thinking effort ----------
 // off | low | medium | high; runs from before efforts have on | default

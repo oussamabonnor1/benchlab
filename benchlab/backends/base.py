@@ -46,14 +46,17 @@ def context_text(n) -> str:
 
 
 _QUANT = re.compile(r"(?<![a-z0-9])(?:"
-                    r"(?:UD-)?I?Q\d+(?:_[a-z0-9]+)*|MXFP\d+|BF16|FP?(?:8|16|32)|AWQ|GPTQ|INT[48]|\d-?bit)(?![a-z0-9])",
+                    r"(?:UD-)?I?Q\d+(?:_[a-z0-9]+)*|(?:MX|NV)FP\d+|BF16|"
+                    r"\d+(?:\.\d+)?bpw|FP?(?:8|16|32)|AWQ|GPTQ|INT[48]|\d-?bit)(?![a-z0-9])",
                     re.I)
 
 
 def quant_in(name: str) -> str:
     """The compression a model's name mentions: "Q4_K_M" in "gemma-4-12b-Q4_K_M.gguf"."""
+    if re.search(r"nemochonk.*\bultra$", name, re.I):
+        return "MXFP4"          # what Strata's catalogue says about its own pack, whose name doesn't
     last = (_QUANT.findall(name) or [""])[-1]
-    return last if last.lower().endswith("bit") else last.upper()
+    return last.lower() if last.lower().endswith(("bit", "bpw")) else last.upper()
 
 
 def patient(seconds: float) -> httpx.Timeout:

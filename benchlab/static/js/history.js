@@ -15,6 +15,12 @@ import { runFilters } from "./runfilter.js";
 const modelNames = (r) => r.models.map((m) => shortName(m.model, r.backend));
 const iconButton = (name, label, data, look, about = label) => `<button class="btn icon-btn ${look}" ${data} aria-label="${label}" ${tip(about)}>${ICONS[name]}</button>`;
 const editRun = (r) => go("newrun", { copyOf: r });
+async function deleteRun(id) {
+  if (!confirm(`Delete run #${id} and all its answers? This can't be undone.`)) return false;
+  try { await api(`/api/runs/${id}`, { method: "DELETE" }); } catch (e) { toast(e.message, "bad"); return false; }
+  toast(`Run #${id} deleted`);
+  return true;
+}
 const REPEAT = { daily: "every day", weekly: "every week" };
 
 const pageTurn = latest(); // the list, a report or a comparison: whichever was asked for last is shown
@@ -61,9 +67,7 @@ function renderRuns(runs) {
   $$("#runs-list [data-resume]").forEach((b) => (b.onclick = () => resumeRun(b.dataset.resume)));
   $$("#runs-list [data-edit]").forEach((b) => (b.onclick = () => editRun(runs.find((r) => r.id === +b.dataset.edit))));
   $$("#runs-list [data-del]").forEach((b) => (b.onclick = async () => {
-    if (!confirm(`Delete run #${b.dataset.del} and all its answers? This can't be undone.`)) return;
-    await api(`/api/runs/${b.dataset.del}`, { method: "DELETE" });
-    if (onPage("runs")) loadRuns();
+    if (await deleteRun(b.dataset.del) && onPage("runs")) loadRuns();
   }));
 }
 
@@ -120,7 +124,7 @@ async function showRun(id) {
         <a href="/api/runs/${r.id}/export?format=html" download><b>HTML page</b><span>One file you can keep, open anywhere or share</span></a>
         <a href="/api/runs/${r.id}/export?format=md" download><b>Markdown</b><span>Tables for notes, docs or a README</span></a>
         <a href="/api/runs/${r.id}/export?format=pdf" target="_blank"><b>PDF</b><span>Opens the page and your browser's print dialog: choose "Save as PDF"</span></a>
-      </div></details></div></div>
+      </div></details>${r.status === "running" ? "" : `<button class="btn ghost danger" id="rd-del" title="Delete this run and its answers">${ICONS.trash}Delete</button>`}</div></div>
     ${hasSquares ? `<div class="mos-wrap">
       <div class="card"><div class="card-head"><h3>Every question</h3>
         <span class="mos-key small muted"><i class="cell"></i>right <i class="cell part"></i>partly <i class="cell no"></i>wrong${r.status === "done" ? "" : ' <i class="cell wait"></i>not asked'}</span></div>
@@ -141,6 +145,11 @@ async function showRun(id) {
   wireBack();
   if ($("#rd-resume")) $("#rd-resume").onclick = () => resumeRun(r.id);
   $("#rd-edit").onclick = () => editRun(r);
+  if ($("#rd-del")) $("#rd-del").onclick = async () => {
+    if (!await deleteRun(r.id) || !onPage("runs")) return;
+    setAddress("runs", null, true);         // Back shouldn't lead to a run that's gone
+    loadRuns();
+  };
   $("#rd-compare").onclick = async () => { const b = await pickRun(`Compare run #${r.id} with…`, r.id); if (b) showCompare(r.id, b); };
   $$("#run-detail [data-model]").forEach((tr) => (tr.onclick = () => { hideTip(); openRunModel(r, rep.models[+tr.dataset.model]); }));
   $("#rd-log").ontoggle = async (e) => {
