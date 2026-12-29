@@ -23,7 +23,7 @@ function choose(filter, value) {
   localStorage.setItem(PROFILE, view.profile);
   render();
 }
-const runOf = (r) => ({ id: r.run, backend: r.backend, profile: r.profile, thinking: r.thinking, onBoard: true });
+const runOf = (r) => ({ id: r.run, number: r.number, backend: r.backend, profile: r.profile, thinking: r.thinking, onBoard: true });
 const openRow = (r) => openRunModel(runOf(r), r.card);
 
 // The parts that depend on the effort levels, drawn once

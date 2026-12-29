@@ -13,7 +13,7 @@ const midnight = () => new Date().setHours(0, 0, 0, 0) / 1000;
 // "gemma 4" and "gemma4" both find gemma-4-26B
 const plain = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 function saysSo(r, text) {
-  if (/^#?\d+$/.test(text)) return r.id === +text.replace("#", "");
+  if (/^#?\d+$/.test(text)) return r.parts.includes(+text.replace("#", ""));
   const words = text.split(/\s+/).map(plain).filter(Boolean);
   return r.models.some(({ model }) => { const name = plain(model); return words.every((w) => name.includes(w)); });
 }

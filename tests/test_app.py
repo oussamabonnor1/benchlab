@@ -19,10 +19,12 @@ from benchlab import cli, config, limits, scheduler
 from benchlab.backends import GenOptions, trouble
 from benchlab.benchmarks.established import _BFCL_KINDS, BFCL
 from benchlab.config import BackendConfig
-from benchlab.core import ANSWER_INSTRUCTION, REGISTRY, Item, ModelResponse
+from benchlab.core import ANSWER_INSTRUCTION, REGISTRY, Grade, Item, ModelResponse
 from benchlab.db import DB
+from benchlab.export import to_html, to_markdown
 from benchlab.hardware import GpuSampler
-from benchlab.report import run_report
+from benchlab.joined import joined_mosaic, joined_report, joined_run, joined_runs
+from benchlab.report import leaderboard, run_report
 from benchlab.runner import GIVE_UP_AFTER, RunConfig, Runner, _tidy, _whole, shot_path
 from benchlab.server import create_app
 
@@ -345,7 +347,7 @@ def test_a_leaderboard_row_is_one_run(client, model_server):
     assert [(r["run"], r["profile"]) for r in rows] == [(last, "medium"), (first, "light")]
     for r in rows:
         own = client.get(f"/api/runs/{r['run']}/report").json()["models"][0]
-        assert {k: r[k] for k in own} == own
+        assert own.pop("run_id") == r["run"] and {k: r[k] for k in own} == own
 
 
 def test_what_counts_as_good_can_be_changed(client):
@@ -720,3 +722,39 @@ def test_a_models_page_opens_in_a_frame_it_cannot_leave(client, settings):
     assert "example.com" in inner.text and inner.headers["Content-Security-Policy"].startswith("sandbox allow-scripts")
     assert client.get("/api/page?run_id=99&model=good&bench=threejs&item_id=ball").status_code == 404
     assert settings.db_path.stat().st_mode & 0o077 == 0
+
+
+def test_runs_that_differ_only_in_their_server_are_one(tmp_path):
+    db = DB(tmp_path / "r.sqlite")
+    unsloth, strata = "unsloth/Qwen4-35B-A3B-GGUF", "Qwen Qwen4-35B-A3B UD-Q4_K_XL"
+
+    def add(backend, model, quant="UD-Q4_K_XL", asked="What is 2 + 2?", status="done", error="", **cfg):
+        run_id = db.create_run({"profile": "light", "backend": backend, "thinking": "off", "seed": 7, "models": [model], **cfg})
+        item = Item(id="1", messages=[{"role": "user", "content": asked}])
+        resp = ModelResponse(content=backend, error=error, completion_tokens=9, total_time=1)
+        db.save_result(run_id, model, "arithmetic", item, resp, Grade(1))
+        db.set_model_status(run_id, model, status, {"gguf_variant": quant})
+        db.set_run_status(run_id, status, 60)
+        return run_id
+
+    first = add("Strata", strata)
+    alone = [*(add("unsloth", unsloth, **other) for other in (
+                 {"quant": "Q4_K_M"}, {"seed": 8}, {"asked": "What is 2 + 3?"}, {"status": "paused"}, {"thinking": "low"},
+                 {"error": "timeout"})),
+             add("unsloth", "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"), add("Strata", strata)]      # the last: a repeat
+    second = add("unsloth", unsloth)
+    third = add("LM Studio", "qwen/qwen4-35b-a3b@ud-q4_k_xl")
+    runs = joined_runs(db)
+    assert [r["parts"] for r in runs] == [[first, second, third], *([i] for i in reversed(alone))]
+    one = runs[0]
+    assert (one["id"], one["backends"], one["n_results"], one["elapsed"]) == (first, ["Strata", "unsloth", "LM Studio"], 3, 180)
+    assert joined_run(db, second) == joined_run(db, first) == one and joined_run(db, 99) is None
+    rep, squares = joined_report(db, one), joined_mosaic(db, one, [])
+    assert [(m["run_id"], m["backend"]) for m in rep["models"]] == [(first, "Strata"), (second, "unsloth"), (third, "LM Studio")]
+    assert [(m["run_id"], m["model"], len(m["cells"]["arithmetic"])) for m in squares["models"]][:2] == [
+        (first, strata, 1), (second, unsloth, 1)]
+    assert "server **Strata + unsloth + LM Studio**" in to_markdown(rep) and "Qwen4-35B-A3B (unsloth)" in to_html(rep)
+    assert "(unsloth)" not in to_html(joined_report(db, joined_run(db, alone[0])))
+    assert {r["run"]: r["number"] for r in leaderboard(db, {p: r["id"] for r in runs for p in r["parts"]})}[second] == first
+    db.delete_run(first)      # the others stay one
+    assert joined_runs(db)[0]["parts"] == [alone[-1], second, third]

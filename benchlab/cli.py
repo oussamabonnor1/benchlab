@@ -19,6 +19,7 @@ from .core import REGISTRY, RunContext, duration
 from .db import DB
 from .effort import EFFORTS
 from .export import pct, to_markdown
+from .joined import joined_report, joined_run, joined_runs
 from .profiles import PROFILES
 from .report import USE_CASES, run_report
 from .runner import RunConfig, Runner
@@ -152,11 +153,10 @@ def cmd_run(s, a):
     except KeyboardInterrupt:
         _finish(runner)
     show_news()
-    _print_report(db, run_id)
+    _print_report(run_report(db, run_id))
 
 
-def _print_report(db, run_id):
-    rep = run_report(db, run_id)
+def _print_report(rep):
     print()
     cats = [k for k in USE_CASES if any(k in m["use_cases"] for m in rep["models"])]
     hdr = f"{'model':34s} {'ALL':>4s} " + " ".join(f"{k[:7]:>7s}" for k in cats) + "   tok/s"
@@ -172,23 +172,22 @@ def _print_report(db, run_id):
 
 def cmd_report(s, a):
     db = DB(s.db_path)
-    if not db.run(a.run_id):
-        sys.exit(f"No run #{a.run_id}")
+    rep = joined_report(db, joined_run(db, a.run_id) or sys.exit(f"No run #{a.run_id}"))
     if a.markdown:
-        md = to_markdown(run_report(db, a.run_id))
+        md = to_markdown(rep)
         if a.markdown == "-":
             print(md)
         else:
             Path(a.markdown).write_text(md)
             print(f"Wrote {a.markdown}")
     else:
-        _print_report(db, a.run_id)
+        _print_report(rep)
 
 
 def cmd_runs(s, a):
-    for r in DB(s.db_path).runs():
+    for r in joined_runs(DB(s.db_path)):
         print(f"#{r['id']:<4d} {time.strftime('%Y-%m-%d %H:%M', time.localtime(r['created']))}  {r['status']:9s} "
-              f"{r['profile']:9s} think={r['thinking']:7s} {r['backend']:8s} {r['n_results']:5d} results  "
+              f"{r['profile']:9s} think={r['thinking']:7s} {' + '.join(r['backends']):8s} {r['n_results']:5d} results  "
               + ", ".join(m["model"] for m in r["models"]))
 
 

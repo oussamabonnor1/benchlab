@@ -202,7 +202,7 @@ def test_full_screen_stays_on_its_question_during_a_run(page, results):
 
     def answered(n):
         model["cells"] = {bench: cells[:n]}
-        squares["last"] = {"model": CODE, "bench": bench, "item_id": cells[n - 1][0]}
+        squares["last"] = {"run_id": 1, "model": CODE, "bench": bench, "item_id": cells[n - 1][0]}
     answered(2)
     page.route("**/api/state", lambda r: r.fulfill(json={"busy": True, "state": {**state, "done": len(model["cells"][bench])}}))
     page.route("**/mosaic", lambda r: r.fulfill(json=squares))
@@ -808,9 +808,10 @@ def test_runs_can_be_filtered(page, results):
     page.goto("/")
     first = page.evaluate("fetch('/api/runs').then((r) => r.json())")[0]
     now, hour, day = time.time(), 3600, 86400
-    runs = [{**first, "id": i, "status": status, "profile": profile, "thinking": thinking, "created": now - back * day,
+    runs = [{**first, "id": i, "parts": [i, i + 100], "status": status, "profile": profile, "thinking": thinking,
+             "created": now - back * day,
              "elapsed": hours * hour,
-             "models": [{**first["models"][0], "model": m} for m in models]}
+             "models": [{**first["models"][0], "run_id": i, "model": m} for m in models]}
             for i, status, profile, thinking, back, hours, models in (
                 (4, "done", "light", "off", 0, .2, ["unsloth/Qwen4-35B-A3B-GGUF"]),
                 (14, "done", "medium", "low", 3, 2, ["google/gemma-4-E4B-it", "Qwen/Qwen4-35B-A3B"]),
@@ -823,7 +824,7 @@ def test_runs_can_be_filtered(page, results):
     expect(clear).to_be_hidden()
     bar = page.locator("#runs-filter")
     text, pick = bar.get_by_label("Run number or model"), lambda label: bar.get_by_label(label, exact=True)
-    for typed, found in (("14", ["14"]), ("#4", ["4"]), ("qwen4", ["4", "14"]), ("Gemma 4", ["14", "5"]),
+    for typed, found in (("14", ["14"]), ("#4", ["4"]), ("#105", ["5"]), ("qwen4", ["4", "14"]), ("Gemma 4", ["14", "5"]),
                          ("35b qwen", ["4", "14"])):
         text.fill(typed)
         expect(rows).to_have_text(found)
@@ -1327,39 +1328,50 @@ def test_a_finished_run_offers_to_retry_its_failed_questions(page, results):
     assert page.problems == []
 
 
-def test_runs_of_one_model_on_the_same_questions_are_one_row(page, results):
+def test_a_run_on_two_servers(page, results):
     page.goto("/")
-    first = page.evaluate("fetch('/api/runs').then((r) => r.json())")[0]
+    get = lambda what: page.evaluate("(u) => fetch(u).then((r) => r.json())", f"/api/runs{what}")  # noqa: E731
+    run, report, squares = get("")[0], get("/1/report"), get("/1/mosaic")
+    names = {1: ("Strata", "Qwen Qwen4-35B-A3B UD-Q4_K_XL"), 2: ("unsloth", "unsloth/Qwen4-35B-A3B-GGUF")}
 
-    def run(i, backend, model, quant="UD-Q4_K_XL", seed=7, status="done", **config):
-        return {**first, "id": i, "backend": backend, "seed": seed, "status": status, "n_errors": 0, "elapsed": i * 60,
-                "config": {**first["config"], "benchmarks": None, **config},
-                "models": [{**first["models"][0], "model": model, "status": status, "info": {"gguf_variant": quant}}]}
+    def twice(model):      # the model that answered, as each server calls it
+        return [{**model, "run_id": i, "backend": server, "model": name} for i, (server, name) in names.items()]
 
-    unsloth, strata = "unsloth/Qwen4-35B-A3B-GGUF", "Qwen Qwen4-35B-A3B UD-Q4_K_XL"
-    runs = [run(29, "unsloth", unsloth), run(28, "unsloth", unsloth, status="paused"),      # still needs you
-            run(27, "Strata", strata, seed=8), run(26, "unsloth", unsloth, quant="Q4_K_M"),
-            run(25, "unsloth", "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"), run(24, "Strata", strata, benchmarks=["arithmetic"]),
-            run(23, "Strata", strata)]
-    page.route("**/api/runs", lambda r: r.fulfill(json=runs))
+    two = {**run, "parts": [1, 2], "backends": ["Strata", "unsloth"], "models": twice(run["models"][0])}
+    page.route("**/api/runs", lambda r: r.fulfill(json=[two]))
+    good = next(m for m in report["models"] if m["speed"]["items"])
+    page.route("**/api/runs/*/report", lambda r: r.fulfill(json={"run": two, "models": twice(good)}))
+    asked = next(m for m in squares["models"] if m["cells"])
+    page.route("**/api/runs/*/mosaic", lambda r: r.fulfill(json={**squares, "models": twice(asked)}))
+    wanted = []
+
+    first = page.evaluate("(q) => fetch('/api/result?' + new URLSearchParams(q)).then((r) => r.json())",
+                          {**{k: squares["last"][k] for k in ("model", "bench", "item_id")}, "run_id": 1})
+    page.route("**/api/result?*", lambda r: (wanted.append(re.search(r"run_id=(\d+)", r.request.url)[1]), r.fulfill(json=first)))
     page.goto("/#/runs")
-    seen = page.locator("#runs-list tr.click:visible td:first-child")
-    expect(seen).to_have_text(["23, 29", "28", "27", "26", "25", "24"])
-    fold = page.locator("#runs-list tr.fold")
-    expect(fold.locator(".seed")).to_have_text("7")
-    expect(fold.locator(".srv-cell")).to_contain_text("unsloth")
-    expect(fold.locator(".srv-cell")).to_contain_text("Strata")
-    button = fold.get_by_role("button", name="2 runs of the same model on the same questions")
-    button.press("Enter")
-    expect(seen).to_have_text(["23, 29", "29", "23", "28", "27", "26", "25", "24"])
-    expect(button).to_have_attribute("aria-expanded", "true")
-    page.get_by_label("Run number or model").fill("#23")      # found on its own
-    expect(seen).to_have_text(["23"])
-    page.get_by_label("Run number or model").fill("")
-    fold.click()
-    expect(seen).to_have_count(6)
-    fold.get_by_role("button", name="Compare these two runs").click()
-    expect(page).to_have_url(re.compile("#/runs/23-29$"))
+    row = page.locator("#runs-list tr.click")
+    expect(row).to_have_count(1)
+    expect(row.locator(".srv-cell")).to_have_text("Strataunsloth")
+    expect(row.locator(".mname-in")).to_have_text("Qwen4-35B-A3B")
+    page.goto("/#/runs/2")
+    expect(page.locator("#run-detail h1")).to_contain_text("Run #1")
+    expect(page).to_have_url(re.compile("#/runs/1$"))
+    expect(page.locator("#rd-table .srv-cell")).to_have_text(["Strata", "unsloth"])
+    for i, server in enumerate(("Strata", "unsloth")):       # each square opens the answer of its own server
+        strip = page.locator("#rd-mosaic .mos-model").nth(i)
+        expect(strip.locator(".mos-h")).to_contain_text(server)
+        strip.locator("button.cell").first.click()
+        expect(page.locator("#rd-mosaic button.sel")).to_have_count(1)
+        expect(page.locator("#rd-det .det-full")).to_be_visible()
+        page.wait_for_load_state("networkidle")
+        assert wanted[-1] == str(i + 1)
+    gone = []
+    page.route(re.compile(r"/api/runs/\d+$"), lambda r: (gone.append(r.request.url[-1]), r.fulfill(json={})))
+    page.on("dialog", lambda d: (gone.append(d.message), d.accept()))
+    page.click("#rd-del")
+    expect(page.locator("#runs-list")).to_be_visible()
+    assert gone == ["Delete run #1 and all its answers, from Strata and unsloth? This can't be undone.", "1", "2"]
+    assert page.problems == []
 
 
 def test_the_runs_list_names_one_model_and_counts_the_rest(page, results):
@@ -1379,7 +1391,8 @@ def test_the_leaderboard_shows_how_far_a_model_is(page, results):
     rows = page.evaluate("fetch('/api/leaderboard').then((r) => r.json())")
     row = rows[0]
     asked = row["speed"]["items"]
-    others = [{**row, "model": f"local/{st}", "status": st, "run": 90} for st in ("running", "paused", "failed", "interrupted")]
+    others = [{**row, "model": f"local/{st}", "status": st, "run": 90, "number": 90}
+              for st in ("running", "paused", "failed", "interrupted")]
     plan = {"benches": [{"key": "arithmetic", "name": "Arithmetic", "n": asked + 60, "vision": False, "tools": False}],
             "models": [{"model": r["model"], "cells": {}} for r in others]}
     page.route("**/api/leaderboard", lambda r: r.fulfill(json=others))

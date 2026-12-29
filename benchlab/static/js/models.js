@@ -42,12 +42,12 @@ export function openRunModel(run, m) {
     ["Avg GPU utilisation", unit(i.gpu_avg_util, "%")], ["Avg GPU power", unit(i.gpu_avg_power_w || null, " W")],
     ["GPU energy", unit(i.gpu_energy_wh || null, " Wh")], ["Wall time", i.bench_seconds ? fmtDur(i.bench_seconds) : null], ["Error", i.error]]
     .filter(([, v]) => v != null && v !== "");
-  openCard(m, { name: shortName(m.model, run.backend), about: `${run.onBoard ? `<a href="#" id="mc-run">run #${run.id}</a>` : `run #${run.id}`} · ${esc(profileLabel(run.profile))} · ${esc(effTxt(run.thinking))}`,
+  openCard(m, { name: shortName(m.model, run.backend), about: `${run.onBoard ? `<a href="#" id="mc-run">run #${run.number}</a>` : `run #${run.number}`} · ${esc(profileLabel(run.profile))} · ${esc(effTxt(run.thinking))}`,
     resources: `<table>${factRows(resources)}</table>`, benchHint: "click one to see every answer", onBench: (k) => openItems(run, m, k),
     footer: run.onBoard ? `<div class="row hide-row"><button class="btn ghost" id="mc-hide">${ICONS.hide}Hide from leaderboard</button>
       <span class="muted small">Its results are kept. Show it again from the bottom of the leaderboard.</span></div>` : "" });
   if (!run.onBoard) return;
-  $("#mc-run").onclick = (e) => { e.preventDefault(); go("runs", { run: run.id }); };
+  $("#mc-run").onclick = (e) => { e.preventDefault(); go("runs", { run: run.number }); };
   $("#mc-hide").onclick = async () => {
     closeDrawer();
     await setHidden({ ...run, model: m.model }, true);
@@ -61,7 +61,7 @@ export async function openItems(run, m, bench) {
   const current = drawerTurn(), rows = await api(`/api/results?${answerQuery(which)}`);
   if (!current()) return;
   openDrawer(`<p><a href="#" id="items-back">← ${esc(name)}</a></p><h1>${esc(benchInfo(bench)?.name || bench)}</h1>
-    <p class="muted">${modelLogo(m.model)}${esc(name)} · run #${run.id} · ${rows.filter((r) => isRight(r.score)).length} of ${rows.length} fully correct · <a href="#" id="items-bench">how this benchmark works</a></p>
+    <p class="muted">${modelLogo(m.model)}${esc(name)} · run #${run.number} · ${rows.filter((r) => isRight(r.score)).length} of ${rows.length} fully correct · <a href="#" id="items-bench">how this benchmark works</a></p>
     <div class="card"><div class="items">${rows.map((r) => `<button class="plain item" data-item="${esc(r.item_id)}">${markHtml(r.score, r.error)}<span class="detail">${esc(r.error ? "error: " + r.error : r.detail)}</span>
       <span class="num small muted">${esc(r.completion_tokens ?? "")} tok</span><span class="num small muted">${(r.total_time ?? 0).toFixed(1)}s</span></button>`).join("")}</div></div>`);
   $("#items-back").onclick = (e) => { e.preventDefault(); openRunModel(run, m); };

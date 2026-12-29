@@ -305,6 +305,11 @@ class DB:
         with self.conn() as c:
             return [dict(r) for r in c.execute(q + " ORDER BY created", args)]
 
+    def questions(self, run_id: int) -> set[tuple]:
+        """Which questions a run asked: (bench, item_id, fingerprint)."""
+        with self.conn() as c:
+            return {tuple(r) for r in c.execute("SELECT DISTINCT bench, item_id, qhash FROM results WHERE run_id=?", (run_id,))}
+
     def result(self, run_id: int, model: str, bench: str, item_id: str) -> dict | None:
         with self.conn() as c:
             r = c.execute("SELECT * FROM results WHERE run_id=? AND model=? AND bench=? AND item_id=?",

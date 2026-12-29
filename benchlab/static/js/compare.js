@@ -35,7 +35,7 @@ function usageMove(x, from, to, n, k) {
 function settingsCard(A, B, link) {
   const questions = ({ models }) => Math.max(0, ...models.map((m) => m.speed.items || 0));
   const rows = [["Date", ({ run }) => fmtDate(run.created)], ["Duration", ({ run }) => fmtDur(run.elapsed || null)],
-    ["Profile", ({ run }) => profileLabel(run.profile)], ["Thinking", ({ run }) => effLabel(run.thinking)], ["Server", ({ run }) => run.backend],
+    ["Profile", ({ run }) => profileLabel(run.profile)], ["Thinking", ({ run }) => effLabel(run.thinking)], ["Server", ({ run }) => run.backends.join(" + ")],
     ["Computer", ({ run }) => computerName(run.hardware)], ["Seed", ({ run }) => run.seed], ["Questions per model", questions], ["Models", ({ models }) => models.length]];
   return `<div class="card"><h3>Settings</h3><table class="cmp-set"><thead><tr><th></th><th>${link(A.run)}</th><th>${link(B.run)}</th></tr></thead><tbody>
     ${rows.map(([label, of]) => { const x = of(A), y = of(B); return `<tr class="${x !== y && !["Date", "Duration"].includes(label) ? "diff" : ""}"><td class="muted">${label}</td><td>${esc(x)}</td><td>${esc(y)}</td></tr>`; }).join("")}</tbody></table>
@@ -52,7 +52,7 @@ function totalsCard(pairs, link, a, b, pick, two) {
     const same = x.label === "Duration" && !pick ? " (same models)" : ""; // the run's own is in the other card
     return `<tr><td class="muted" ${tip(x.about)}>${x.label}${same}${(pairs.length > 1 && { mean: " (average)", max: " (highest)" }[x.total]) || ""}${moved.each ? " per question" : ""}</td><td>${esc(moved.from)}</td><td>${esc(moved.to)}</td><td ${tip(moved.about)}>${moved.badge}</td></tr>`;
   };
-  const head = (run, m) => `<th>${link(run)}${two ? `<div class="cmp-name" title="${esc(m.model)}">${nameHtml(m.model, run.backend, 25)}</div>` : ""}</th>`;
+  const head = (run, m) => `<th>${link(run)}${two ? `<div class="cmp-name" title="${esc(m.model)}">${nameHtml(m.model, m.backend, 25)}</div>` : ""}</th>`;
   return `<div class="card"><h3>What they used</h3><table class="cmp-set"><thead><tr><th></th>${head(a, pairs[0][0])}${head(b, pairs[0][1])}<th>${two ? "Difference" : "Change"}</th></tr></thead><tbody>${compared.map(row).join("")}</tbody></table>
     ${pick ? "" : `<p class="small muted">Only the ${plural(pairs.length, "model")} in both runs.</p>`}</div>`;
 }
@@ -88,8 +88,8 @@ export const bestTwo = (A, B) => [A, B].map(({ models }) => models.indexOf([...m
 // Which models: those in both runs, or one of each. Only there when there is something to choose.
 function choice(A, B, pick) {
   if (A.models.length * B.models.length < 2) return "";
-  const which = ({ run, models }, side) => (models.length < 2 ? `<span>${nameHtml(models[0].model, run.backend)}</span>`
-    : `<select data-side="${side}" aria-label="Model of run #${run.id}">${models.map((m, i) => `<option value="${i}" ${i === pick[side] ? "selected" : ""}>${esc(shortName(m.model, run.backend))}</option>`).join("")}</select>`);
+  const which = ({ run, models }, side) => (models.length < 2 ? `<span>${nameHtml(models[0].model, models[0].backend)}</span>`
+    : `<select data-side="${side}" aria-label="Model of run #${run.id}">${models.map((m, i) => `<option value="${i}" ${i === pick[side] ? "selected" : ""}>${esc(shortName(m.model, m.backend))}${run.backends.length > 1 ? ` (${esc(m.backend)})` : ""}</option>`).join("")}</select>`);
   const chips = inBoth(A, B).length ? `<div class="chips think-seg"><button class="chip ${pick ? "" : "active"}" data-cmp="same">${ICONS.same}Same models</button><button class="chip ${pick ? "active" : ""}" data-cmp="two">${ICONS.swap}Any two models</button></div>` : "";
   return `<div class="cmp-pick">${chips}${pick ? `<span class="muted">#${A.run.id}</span>${which(A, 0)}<span class="muted">with #${B.run.id}</span>${which(B, 1)}` : ""}</div>`;
 }
@@ -101,7 +101,7 @@ export function compareHtml(A, B, link, pick) {
   const pairs = (pick ? [[A.models[pick[0]], B.models[pick[1]]]] : inBoth(A, B))
     .map((pair) => { const [ma, mb] = pair.map(withStandIns); return [ma, mb, countedUcs(ma).filter((u) => mb.use_cases[u])]; });
   const heads = (names) => names.map(([label, about]) => `<th class="num" ${tip(about)}>${esc(label)}</th>`).join("");
-  const name = (m, run) => `<td><b title="${esc(m.model)}">${nameHtml(m.model, run.backend, 25)}</b></td><td><span class="badge">#${run.id} · ${esc(effLabel(run.thinking))}</span></td>`;
+  const name = (m, run) => `<td><b title="${esc(m.model)}">${nameHtml(m.model, m.backend, 25)}</b></td><td><span class="badge">#${run.id} · ${esc(effLabel(run.thinking))}${run.backends.length > 1 ? ` · ${esc(m.backend)}` : ""}</span></td>`;
   const title = (what) => (pick ? what : `Same models: ${what.toLowerCase()}`);
   // The better one first, and the best pair on top
   const overall = ([ma, mb, shared]) => [ma, mb].map((m) => score(m, "overall", shared) ?? -1);

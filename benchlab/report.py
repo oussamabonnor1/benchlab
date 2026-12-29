@@ -151,8 +151,9 @@ def run_report(db, run_id: int) -> dict:
     return {"run": run, "models": models}
 
 
-def leaderboard(db) -> list[dict]:
-    """Every model of every run, newest run first: its report there, and what the run was. The page picks one per model."""
+def leaderboard(db, number: dict[int, int]) -> list[dict]:
+    """Every model of every run, newest run first: its report there, and what the run was. The page picks one per model.
+    number: the one each run goes by (joined.py)."""
     hidden = set(db.hidden())
     out = []
     for run in db.runs():
@@ -160,7 +161,8 @@ def leaderboard(db) -> list[dict]:
         for card in run_report(db, run["id"])["models"]:
             info = card["info"]
             if card["speed"]["items"] and (run["backend"], card["model"], run["thinking"]) not in hidden:
-                out.append({**card, **of_run, "run": run["id"], "off_thinking": info.get("answers_with_thinking"),
+                out.append({**card, **of_run, "run": run["id"], "number": number[run["id"]],
+                            "off_thinking": info.get("answers_with_thinking"),
                             "no_vision": info.get("vision") is False, "no_tools": info.get("tools") is False})
     return out
 

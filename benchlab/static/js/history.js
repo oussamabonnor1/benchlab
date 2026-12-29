@@ -11,14 +11,18 @@ import { newMosaic, renderMosaic } from "./answers.js";
 import { openItems, openRunModel } from "./models.js";
 import { resumeRun, showNext } from "./live.js";
 import { runFilters } from "./runfilter.js";
-import { foldRuns } from "./runfold.js";
 
-const modelNames = (r) => r.models.map((m) => shortName(m.model, r.backend));
+// A run on several servers has each model once per server, by the name it has there: the shortest say it best
+const modelsOf = (r) => r.parts.map((id) => r.models.filter((m) => m.run_id === id)).sort((a, b) => a.map((m) => m.model).join().length - b.map((m) => m.model).join().length)[0];
+const modelNames = (r) => modelsOf(r).map((m) => shortName(m.model, m.backend));
+const modelsHtml = (r, max) => { const all = modelsOf(r); return namesHtml(all.map((m) => m.model), all[0]?.backend, max); };
+// What opens one model's answers needs the part of the run they are in
+const partOf = (r, m) => ({ ...r, id: m.run_id, number: r.id, backend: m.backend });
 const iconButton = (name, label, data, look, about = label) => `<button class="btn icon-btn ${look}" ${data} aria-label="${label}" ${tip(about)}>${ICONS[name]}</button>`;
 const editRun = (r) => go("newrun", { copyOf: r });
-async function deleteRun(id) {
-  if (!confirm(`Delete run #${id} and all its answers? This can't be undone.`)) return false;
-  try { await api(`/api/runs/${id}`, { method: "DELETE" }); } catch (e) { toast(e.message, "bad"); return false; }
+async function deleteRun({ id, parts, backends }) {
+  if (!confirm(`Delete run #${id} and all its answers${parts.length > 1 ? `, from ${backends.join(" and ")}` : ""}? This can't be undone.`)) return false;
+  try { for (const part of parts) await api(`/api/runs/${part}`, { method: "DELETE" }); } catch (e) { toast(e.message, "bad"); return false; }
   toast(`Run #${id} deleted`);
   return true;
 }
@@ -52,46 +56,24 @@ export async function loadRuns({ run } = {}) {
   runFilters($("#runs-filter"), runs, renderRuns);
   if (!runs.length) { $("#runs-list").innerHTML = '<div class="empty">No runs yet. Start one from <a href="#" data-goto="newrun">New run</a>.</div>'; }
 }
-const opened = new Set();      // the folded rows you opened, by their newest run
-const runRow = (r, fold) => `<tr class="click${fold ? ` in-fold${opened.has(fold) ? "" : " hidden"}` : ""}" ${fold ? `data-in="${fold}" ` : ""}data-run="${r.id}" title="Open run #${r.id}'s report"><td class="muted">${r.id}</td><td>${runPill(r.status, r.models)}</td>
+const runRow = (r) => `<tr class="click" data-run="${r.id}" title="Open run #${r.id}'s report"><td class="muted">${r.id}</td><td>${runPill(r.status, r.models)}</td>
     <td>${esc(profileLabel(r.profile))}</td><td>${esc(effLabel(r.thinking))}</td><td class="seed">${esc(r.seed ?? "–")}</td><td>${missed(r) || r.n_results}</td>
-    <td class="wrap" ${tip(modelNames(r).join(", "))}>${namesHtml(r.models.map((m) => m.model), r.backend, 26)}</td>
-    <td class="srv-cell">${serverLogo(r.backend)}${esc(r.backend)}</td>
+    <td class="wrap" ${tip(modelNames(r).join(", "))}>${modelsHtml(r, 26)}</td>
+    <td class="srv-cell">${r.backends.map((b) => `<div>${serverLogo(b)}${esc(b)}</div>`).join("")}</td>
     <td ${tip(fmtDate(r.created))}>${esc(fmtDay(r.created))}</td><td>${fmtDur(r.elapsed || null)}</td>
     <td ${tip(computerTip(r.hardware))}>${esc(computerName(r.hardware))}</td>
     <td class="actions">${iconButton("rerun", "Edit and rerun", `data-edit="${r.id}"`, "quiet")}${iconButton("trash", "Delete this run and its answers", `data-del="${r.id}"`, "quiet danger")}${
       resumable(r) ? iconButton(resumeIcon(r), resumeText(r), `data-resume="${r.id}"`, r.status === "done" ? "attention" : "primary", `${resumeText(r)}. ${resumeTip(r)}.`) : ""}</td>
     <td class="chev"><button class="plain" aria-label="Open run #${r.id}">›</button></td></tr>`;
-// Runs of one model on the same questions: a click shows them
-function foldRow(runs) {
-  const [r] = runs, ids = runs.map((x) => x.id).reverse(), about = `${runs.length} runs of the same model on the same questions`;
-  const times = runs.map((x) => x.elapsed).filter(Boolean).sort((a, b) => a - b), span = new Set([times[0], times.at(-1)].map((t) => fmtDur(t || null)));
-  return `<tr class="click fold" data-fold="${r.id}"><td class="muted" ${tip(about)}>${ids.join(", ")}</td><td>${runPill(r.status, r.models)}</td>
-    <td>${esc(profileLabel(r.profile))}</td><td>${esc(effLabel(r.thinking))}</td><td class="seed">${esc(r.seed)}</td><td>${runs.length} × ${r.n_results}</td>
-    <td class="wrap" ${tip(modelNames(r).join(", "))}>${namesHtml(r.models.map((m) => m.model), r.backend, 26)}</td>
-    <td class="srv-cell">${[...new Set(runs.map((x) => x.backend))].map((b) => `<div>${serverLogo(b)}${esc(b)}</div>`).join("")}</td>
-    <td ${tip(fmtDate(r.created))}>${esc(fmtDay(r.created))}</td><td>${[...span].join(" – ")}</td>
-    <td ${tip(computerTip(r.hardware))}>${esc(computerName(r.hardware))}</td>
-    <td class="actions">${runs.length === 2 ? iconButton("compare", "Compare these two runs", `data-compare="${ids.join("-")}"`, "quiet") : ""}</td>
-    <td class="chev"><button class="plain" aria-label="${about}" aria-expanded="${opened.has(r.id)}">›</button></td></tr>`;
-}
 function renderRuns(runs) {
   if (!runs.length) { $("#runs-list").innerHTML = '<div class="empty">No run fits these filters.</div>'; return; }
   $("#runs-list").innerHTML = `<div class="card flush table-wrap"><table class="runs"><thead><tr><th>#</th><th>Status</th><th>Profile</th><th>Thinking</th><th ${tip("Runs with the same profile and seed got the same questions")}>Seed</th><th>Answers</th><th>Models</th><th>Server</th><th>Date</th><th ${tip("Pauses don't count")}>Duration</th><th>Computer</th><th></th><th></th></tr></thead><tbody>
-  ${foldRuns(runs).map((f) => (f.length > 1 ? foldRow(f) + f.map((r) => runRow(r, f[0].id)).join("") : runRow(f[0]))).join("")}</tbody></table></div>`;
-  $$("#runs-list tr.fold").forEach((tr) => (tr.onclick = (e) => {
-    if (e.target.closest(".actions button")) return;
-    const id = +tr.dataset.fold, open = !opened.has(id);
-    opened[open ? "add" : "delete"](id);
-    $("[aria-expanded]", tr).setAttribute("aria-expanded", open);
-    $$(`#runs-list [data-in="${id}"]`).forEach((x) => x.classList.toggle("hidden", !open));
-  }));
-  $$("#runs-list [data-compare]").forEach((b) => (b.onclick = () => { hideTip(); showCompare(...b.dataset.compare.split("-").map(Number)); }));
+  ${runs.map(runRow).join("")}</tbody></table></div>`;
   $$("#runs-list [data-run]").forEach((tr) => (tr.onclick = (e) => { if (!e.target.closest(".actions button")) showRun(+tr.dataset.run); }));
   $$("#runs-list [data-resume]").forEach((b) => (b.onclick = () => resumeRun(b.dataset.resume)));
   $$("#runs-list [data-edit]").forEach((b) => (b.onclick = () => editRun(runs.find((r) => r.id === +b.dataset.edit))));
   $$("#runs-list [data-del]").forEach((b) => (b.onclick = async () => {
-    if (await deleteRun(b.dataset.del) && onPage("runs")) loadRuns();
+    if (await deleteRun(runs.find((r) => r.id === +b.dataset.del)) && onPage("runs")) loadRuns();
   }));
 }
 
@@ -124,7 +106,7 @@ async function pickRun(title, exclude) {
   if (!current()) return null;
   openDrawer(`<h1>${esc(title)}</h1>${runs.length ? `<div class="pick-list">${runs.map((r) => `<button class="pick-run" data-run="${r.id}">
     <b>Run #${r.id}</b><span>${esc(fmtDay(r.created))} · ${esc(profileLabel(r.profile))} · thinking ${esc(effLabel(r.thinking).toLowerCase())}</span>
-    <span class="muted small">${namesHtml(r.models.map((m) => m.model), r.backend)}</span></button>`).join("")}</div>`
+    <span class="muted small">${modelsHtml(r)}</span></button>`).join("")}</div>`
     : '<p class="muted">There is no other run with results to compare with yet.</p>'}`);
   return new Promise((resolve) => {
     $("#drawer").addEventListener("close", () => resolve(null), { once: true });
@@ -139,9 +121,10 @@ async function showRun(id) {
   if (!current()) return;
   if (!rep) { toast(`There is no run #${id}`, "bad"); setAddress("runs", null, true); return loadRuns(); }
   const r = rep.run, hasSquares = !!squares?.last;
+  if (r.id !== id) setAddress("runs", r.id, true);      // the number of one of its parts
   showReport(true);
   $("#run-detail").innerHTML = `<div class="page-head with-action"><div>${crumbs(`<h1>Run #${r.id} ${runPill(r.status, r.models)}</h1>`)}
-    <p class="muted">${fmtDate(r.created)} · profile <b>${esc(profileLabel(r.profile))}</b> · thinking <b>${esc(effLabel(r.thinking))}</b> · ${esc(r.backend)} · seed ${esc(r.seed)}${missed(r) && ` · ${missed(r)} questions answered`}${r.note ? " · " + esc(r.note) : ""}${hardwareLine(r.hardware || {}) ? `<br>Measured on ${esc(hardwareLine(r.hardware))}` : ""}</p></div>
+    <p class="muted">${fmtDate(r.created)} · profile <b>${esc(profileLabel(r.profile))}</b> · thinking <b>${esc(effLabel(r.thinking))}</b> · ${esc(r.backends.join(" + "))} · seed ${esc(r.seed)}${missed(r) && ` · ${missed(r)} questions answered`}${r.note ? " · " + esc(r.note) : ""}${hardwareLine(r.hardware || {}) ? `<br>Measured on ${esc(hardwareLine(r.hardware))}` : ""}</p></div>
     <div class="row">${resumable(r) ? `<button class="btn ${r.status === "done" ? "ghost" : "primary"}" id="rd-resume" title="${resumeTip(r)}">${ICONS[resumeIcon(r)]}${resumeText(r)}</button>` : ""}<button class="btn" id="rd-edit">${ICONS.rerun}Edit &amp; rerun</button>
       <button class="btn" id="rd-compare" title="Put this run next to another one">${ICONS.compare}Compare…</button>
       <details class="menu-btn"><summary class="btn">${ICONS.download}Export ▾</summary><div class="menu">
@@ -162,7 +145,7 @@ async function showRun(id) {
 
   renderResults(rep);
   if (hasSquares) { // same order as the table below
-    const at = (m) => rep.models.findIndex((x) => x.model === m.model);
+    const at = (m) => rep.models.findIndex((x) => x.model === m.model && x.run_id === m.run_id);
     squares.models.sort((a, b) => at(a) - at(b));
     renderMosaic(newMosaic("#rd-mosaic", "#rd-det", { run: r.id, data: squares, pinned: true }));
   }
@@ -170,12 +153,12 @@ async function showRun(id) {
   if ($("#rd-resume")) $("#rd-resume").onclick = () => resumeRun(r.id);
   $("#rd-edit").onclick = () => editRun(r);
   if ($("#rd-del")) $("#rd-del").onclick = async () => {
-    if (!await deleteRun(r.id) || !onPage("runs")) return;
+    if (!await deleteRun(r) || !onPage("runs")) return;
     setAddress("runs", null, true);         // Back shouldn't lead to a run that's gone
     loadRuns();
   };
   $("#rd-compare").onclick = async () => { const b = await pickRun(`Compare run #${r.id} with…`, r.id); if (b) showCompare(r.id, b); };
-  $$("#run-detail [data-model]").forEach((tr) => (tr.onclick = () => { hideTip(); openRunModel(r, rep.models[+tr.dataset.model]); }));
+  $$("#run-detail [data-model]").forEach((tr) => (tr.onclick = () => { hideTip(); const m = rep.models[+tr.dataset.model]; openRunModel(partOf(r, m), m); }));
   $("#rd-log").ontoggle = async (e) => {
     if (!e.target.open) return;
     const log = await api(`/api/runs/${r.id}/log`).catch(() => []);
@@ -185,11 +168,11 @@ async function showRun(id) {
 
 // The Leaderboard's table for this run alone
 function renderResults({ run: r, models }) {
-  const rows = models.map((m) => ({ ...withStandIns(m), card: m, backend: r.backend, thinking: r.thinking, profile: r.profile, off_thinking: m.info.answers_with_thinking }));
+  const rows = models.map((m) => ({ ...withStandIns(m), card: m, thinking: r.thinking, profile: r.profile, off_thinking: m.info.answers_with_thinking }));
   const draw = (uc, sort = null) => {
     columnsMenu($("#rd-cols"), rows, () => draw(uc, sort));
-    rankTable({ el: $("#rd-table"), rows: [...rows].sort(byScore(uc)), uc, sort, open: (x) => openRunModel(r, x.card),
-      onCell: (x, test) => openItems(r, x.card, test.key), onUc: (next) => draw(next), onSort: (next) => draw(uc, next) });
+    rankTable({ el: $("#rd-table"), rows: [...rows].sort(byScore(uc)), uc, sort, open: (x) => openRunModel(partOf(r, x), x.card),
+      onCell: (x, test) => openItems(partOf(r, x), x.card, test.key), onUc: (next) => draw(next), onSort: (next) => draw(uc, next) });
   };
   draw("overall");
 }
@@ -198,11 +181,11 @@ function renderResults({ run: r, models }) {
 function detailsHtml({ run: r, models }) {
   const secs = (m) => m.speed.time_taken, sum = (f) => models.reduce((a, m) => a + (f(m) || 0), 0);
   const facts = [["Total time", fmtDur(sum((m) => secs(m) + (m.info.load_seconds || 0)))], ["Answers", sum((m) => m.speed.items).toLocaleString()],
-    ["Errors", sum((m) => m.speed.errors)], ["Tokens written", sum((m) => m.speed.total_output_tokens).toLocaleString()], ["Started", fmtDate(r.created)],
+    ["Errors", sum((m) => m.speed.errors)], ["Tokens written", sum((m) => m.speed.total_output_tokens).toLocaleString()], ["Started", fmtDate(r.started)],
     [r.status === "done" ? "Finished" : "Stopped", r.finished ? fmtDate(r.finished) : "–"], ["Seed", r.seed], ...hardwareFacts(r.hardware)];
   return `<div class="run-facts">${facts.map(([l, v]) => `<div><span>${esc(l)}</span><b>${esc(v)}</b></div>`).join("")}</div>
     <div class="table-wrap"><table><thead><tr><th>Model</th><th>Status</th>${USAGE.map((x) => `<th class="num" ${tip(x.about)}>${x.label}</th>`).join("")}</tr></thead><tbody>
-    ${models.map((m, i) => `<tr class="click" data-model="${i}" title="Everything about this model in this run"><td><b title="${esc(m.model)}"><button class="plain">${nameHtml(m.model, r.backend)}</button></b>${m.info.error ? `<div class="small bad">${esc(oneLine(m.info.error, 120))}</div>` : ""}</td><td>${statusPill(m.status)}</td>${USAGE.map((x) => `<td class="num">${x.of(m) == null ? "–" : esc(x.show(x.of(m)))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+    ${models.map((m, i) => `<tr class="click" data-model="${i}" title="Everything about this model in this run"><td><b title="${esc(m.model)}"><button class="plain">${nameHtml(m.model, m.backend)}</button></b>${r.backends.length > 1 ? ` <span class="small muted">${esc(m.backend)}</span>` : ""}${m.info.error ? `<div class="small bad">${esc(oneLine(m.info.error, 120))}</div>` : ""}</td><td>${statusPill(m.status)}</td>${USAGE.map((x) => `<td class="num">${x.of(m) == null ? "–" : esc(x.show(x.of(m)))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
 
 // ---------- two runs ----------
@@ -212,6 +195,7 @@ async function showCompare(...ids) {
   const current = pageTurn(), [A, B] = await Promise.all(ids.map((id) => api(`/api/runs/${id}/report`).catch(() => null)));
   if (!current()) return;
   if (!A?.models.length || !B?.models.length) { toast(A && B ? "One of these runs has no results" : "One of these runs is gone", "bad"); setAddress("runs", null, true); return loadRuns(); }
+  if (A.run.id === B.run.id) return showRun(A.run.id);      // two parts of one run
   showReport(true);
   $("#run-detail").innerHTML = `<div class="page-head">${crumbs(`<h1>Run #${A.run.id} vs run #${B.run.id}</h1>`)}</div><div id="cmp"></div>`;
   wireBack();

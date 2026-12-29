@@ -144,7 +144,7 @@ const quantText = ({ info }) => info?.gguf_variant && `<span ${tip(quantTip(info
 // partial: row -> what it's missing. onCell(row, test): what clicking a test's score does.
 export function rankTable({ el, rows, uc, sort, partial = new Map(), open, onUc, onSort, onCell }) {
   const showUc = uc === "overall", off = columnsOff();
-  if (!rows.some((r) => r.run)) off.add("server");       // a run's own page: all on the same one
+  if (!rows.some((r) => r.run) && new Set(rows.map((r) => r.backend)).size < 2) off.add("server");       // a run's own page: all on the same one
   const on = (k) => !off.has(k);
   if (sort && off.has(sort.k)) sort = null;
   const rank = new Map(rows.map((r, i) => [r, i + 1]));
@@ -219,7 +219,7 @@ export function rankTable({ el, rows, uc, sort, partial = new Map(), open, onUc,
     const i = rank.get(r) - 1, name = names[i], sc = ucScore(r, uc), pc = partial.get(r);
     const scoreTip = sc != null && `Tested on ${plural(r.speed.asked || r.speed.items, "question")}`;
     const twin = names.filter((n) => n === name).length > 1;
-    const under = [r.run && !on("profile") && esc(profileLabel(r.profile)), r.run && `run #${r.run}`, questionsText(r, pc, on("questions")), quantText(r)].filter(Boolean).join(" · ");
+    const under = [r.run && !on("profile") && esc(profileLabel(r.profile)), r.run && `run #${r.number}`, questionsText(r, pc, on("questions")), quantText(r)].filter(Boolean).join(" · ");
     return `<tr class="click" data-i="${i}" title="Open ${esc(name)} (${esc(effTxt(shownLevel(r)))}) - full report">
       <td class="rank"><span class="star-slot">${nameIcon(r, pc, best != null && sc === best ? `<i class="star" ${tip(showUc ? "Best overall" : `Best in ${scoreName}`)}></i>` : "")}</span><span ${tip(scoreTip)}>${sc == null ? "–" : "#" + rank.get(r)}</span></td>
       <td><div class="mname" title="${esc(r.model)} · ${esc(r.backend)} server">${modelLogo(r.model)}<button class="plain">${esc(nameOf(i))}</button>${twin && !on("server") ? `<span class="srv">${esc(r.backend)}</span>` : ""}</div>

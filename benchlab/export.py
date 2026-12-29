@@ -22,11 +22,16 @@ def pct(x: float | None) -> str:
     return "–" if x is None else str(math.floor(x * 100 + 0.5))
 
 
+def _servers(run: dict) -> list[str]:
+    return run.get("backends") or [run["backend"]]
+
+
 def to_markdown(rep: dict) -> str:
     run = rep["run"]
+    name = lambda m: _md(_name(m["model"]) + (f" ({m['backend']})" if len(_servers(run)) > 1 else ""))  # noqa: E731
     lines = [f"# Bench Lab run #{run['id']} — profile **{_md(PROFILES.get(run['profile'], {}).get('label', run['profile']))}**, "
              f"thinking **{LABELS.get(run['thinking'], run['thinking'])}**, "
-             f"server **{run['backend']}**", ""]
+             f"server **{' + '.join(_servers(run))}**", ""]
     if run["hardware"]:
         lines += [f"Computer: {short_hardware(run['hardware'])}", ""]
     cats = [k for k in USE_CASES if any(k in m["use_cases"] for m in rep["models"])]
@@ -34,12 +39,12 @@ def to_markdown(rep: dict) -> str:
     lines.append("|---|---|" + "---|" * len(cats) + "---|")
     for m in rep["models"]:
         tps = m["speed"]["tokens_per_sec"]
-        cells = [_md(_name(m["model"])), f"**{pct(m['overall'])}**",
+        cells = [name(m), f"**{pct(m['overall'])}**",
                  *(pct(m["use_cases"].get(c, {}).get("score")) for c in cats), f"{tps:.0f}" if tps else "–"]
         lines.append(f"| {' | '.join(cells)} |")
     lines += ["", "## Per benchmark (score, 95% CI, n)", ""]
     for m in rep["models"]:
-        lines.append(f"### {_md(_name(m['model']))}")
+        lines.append(f"### {name(m)}")
         for b in sorted(m["benchmarks"].values(), key=lambda b: b["category"]):
             lines.append(f"- {b['name']}: **{pct(b['score'])}%** "
                          f"({pct(b['ci'][0])}–{pct(b['ci'][1])}, n={b['n']})"
@@ -77,13 +82,14 @@ def _meter(x):
 def to_html(rep: dict, print_now: bool = False) -> str:
     """A single self-contained HTML file for one run (no external files), light/dark aware, printable to PDF."""
     run, models = rep["run"], rep["models"]
-    short = lambda m: escape(m["model"].split("/")[-1].replace("-GGUF", "").replace("-gguf", ""))  # noqa: E731
+    on = lambda m: f" ({m['backend']})" if len(_servers(run)) > 1 else ""  # noqa: E731
+    short = lambda m: escape(m["model"].split("/")[-1].replace("-GGUF", "").replace("-gguf", "") + on(m))  # noqa: E731
     head = lambda names: "".join(f"<th class='num'>{n}</th>" for n in names)  # noqa: E731
     score = lambda x, more="": f"<td class='h {_heat(x)}'>{pct(x)}{more}</td>"  # noqa: E731
     facts = [datetime.datetime.fromtimestamp(run["created"]).strftime("%d %b %Y, %H:%M"),
              f"profile <b>{escape(PROFILES.get(run['profile'], {}).get('label', run['profile']))}</b>",
              f"thinking <b>{escape(LABELS.get(run['thinking'], run['thinking']))}</b>",
-             f"server {escape(run['backend'])}", f"seed {run['seed']}"]
+             f"server {escape(' + '.join(_servers(run)))}", f"seed {run['seed']}"]
     computer = f"<br>Computer: {escape(short_hardware(run['hardware']))}" if run["hardware"] else ""
     groups = [k for k in USE_CASES if any(k in m["use_cases"] for m in models)]
     style = "".join((STATIC / name).read_text() for name in ("export.css", "heat.css"))

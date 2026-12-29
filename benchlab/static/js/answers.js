@@ -64,17 +64,17 @@ function asked(text) {
 export const loadAnswer = (which) => api(`/api/result?${answerQuery(which)}`);
 
 // ---------- one question in full screen ----------
-const same = (a, b) => !!a && a.model === b.model && a.bench === b.bench && a.item_id === b.item_id;
+const same = (a, b) => !!a && a.run_id === b.run_id && a.model === b.model && a.bench === b.bench && a.item_id === b.item_id;
 const fullTurn = latest();
 let step = () => {}, wakeArrows = () => {}, raw = false;      // raw: exactly as it was written, until you switch back
 const shown = (text) => (raw ? `<div class="as-is">${esc(text)}</div>` : richText(text));
 const section = (title, body) => `<h4>${title}</h4>${body}`;
 const json = (text) => { try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; } };
-// around: gives the questions before and after it, as [{ model, bench, item_id, at, of }]; moved: called with the one the arrows went to
+// around: gives the questions before and after it, as [{ run_id?, model, bench, item_id, at, of }]; moved: called with the one the arrows went to
 export async function openAnswer(run_id, which, around, moved = () => {}) {
   const current = fullTurn();
   let r;
-  try { r = await loadAnswer({ run_id, model: which.model, bench: which.bench, item_id: which.item_id }); } catch (e) { return toast(e.message, "bad"); }
+  try { r = await loadAnswer({ run_id: which.run_id ?? run_id, model: which.model, bench: which.bench, item_id: which.item_id }); } catch (e) { return toast(e.message, "bad"); }
   if (!current()) return;
   const said = messages(r), list = around(), i = list.findIndex((x) => same(x, which)), here = list[i];
   const arrow = (by, name, sign) => `<button class="btn icon-btn" data-step="${by}" aria-label="${name} question" title="${name} question (${sign})" ${list[i + by] ? "" : "disabled"}>${ICONS[by < 0 ? "back" : "next"]}</button>`;
@@ -137,6 +137,7 @@ export function renderMosaic(M) {
   const all = d.benches.reduce((a, b) => a + b.n, 0);
   const focused = el.contains(document.activeElement) && document.activeElement.dataset.at; // drawing it again drops the focus
   el.className = "mosaic " + (all > 900 ? "xs" : all > 300 ? "s" : "");
+  const several = new Set(d.models.map((m) => m.run_id)).size > 1;      // one run, on more than one server
   el.innerHTML = d.models.map((m, mi) => {
     let right = 0, n = 0, failed = 0, total = 0;
     const strips = d.benches.map((b, bi) => {
@@ -147,19 +148,19 @@ export function renderMosaic(M) {
       const cells = got.map(([item_id, s, err], i) => {
         if (err) failed++; else { n++; right += s; }
         const [cls, says] = err ? ["no", "error"] : isRight(s) ? ["", "right"] : s <= 0 ? ["no", "wrong"] : ["part", Math.round(s * 100) + "%"];
-        const sel = same(M.sel, { model: m.model, bench: b.key, item_id });
+        const sel = same(M.sel, { run_id: m.run_id, model: m.model, bench: b.key, item_id });
         return `<button class="cell ${cls} ${sel ? "sel" : ""}" data-at="${mi},${bi},${i}" tabindex="-1" title="${name} · ${says}"></button>`;
       }).join("") + '<i class="cell wait"></i>'.repeat(Math.max(0, b.n - got.length));
       return `<div class="mos-b"><span class="mos-bn" title="${esc(benchName(b.key))}">${name}</span><div class="cells">${cells}</div></div>`;
     }).join("");
     const now = M.current === m.model, st = now ? "answering now" : m.status === "done" ? "finished" : n + failed || m.status === "failed" ? m.status : "waiting";
     return `<div class="mos-model ${now ? "now" : ""}"><div class="mos-h"><b title="${esc(m.model)}">${nameHtml(m.model, "")}</b>
-      <span class="small ${st === "failed" ? "bad" : "muted"}">${esc(st)}${n ? ` · ${Math.round((100 * right) / n)}% right` : ""}${n + failed ? ` · ${n}/${total}` : ""}${failed ? ` · ${plural(failed, "error")}` : ""}</span></div><div class="mos">${strips}</div></div>`;
+      <span class="small ${st === "failed" ? "bad" : "muted"}">${several ? `${esc(m.backend)} · ` : ""}${esc(st)}${n ? ` · ${Math.round((100 * right) / n)}% right` : ""}${n + failed ? ` · ${n}/${total}` : ""}${failed ? ` · ${plural(failed, "error")}` : ""}</span></div><div class="mos">${strips}</div></div>`;
   }).join("");
   const cells = $$("button.cell", el);
   cells.forEach((c) => (c.onclick = () => {
     const [mi, bi, i] = c.dataset.at.split(","), model = d.models[mi], bench = d.benches[bi].key;
-    Object.assign(M, { sel: { model: model.model, bench, item_id: model.cells[bench][i][0] }, pinned: true });
+    Object.assign(M, { sel: { run_id: model.run_id, model: model.model, bench, item_id: model.cells[bench][i][0] }, pinned: true });
     renderMosaic(M);
   }));
   // Thousands of squares are one Tab stop; the arrow keys move between them
@@ -177,8 +178,9 @@ export function renderMosaic(M) {
 }
 
 // The answers of one model, in the order of the squares
-const inOrder = (M, model) => M.data.benches.flatMap((b) => (M.data.models.find((x) => x.model === model)?.cells[b.key] || [])
-  .map(([item_id], i) => ({ model, bench: b.key, item_id, at: i + 1, of: b.n })));
+const cellsOf = (M, sel, bench) => M.data.models.find((x) => x.model === sel.model && x.run_id === sel.run_id)?.cells[bench] || [];
+const inOrder = (M, sel) => M.data.benches.flatMap((b) => cellsOf(M, sel, b.key)
+  .map(([item_id], i) => ({ run_id: sel.run_id, model: sel.model, bench: b.key, item_id, at: i + 1, of: b.n })));
 
 async function renderDetail(M) {
   const box = $(M.det);
@@ -186,13 +188,13 @@ async function renderDetail(M) {
   const { sel, pinned } = M;
   if (same(M.shown, sel) && M.shown.pinned === pinned) return;
   let r;
-  try { r = await loadAnswer({ run_id: M.run, ...sel }); } catch { return; }
+  try { r = await loadAnswer({ ...sel, run_id: sel.run_id ?? M.run }); } catch { return; }
   if (!same(M.sel, sel)) return; // another square was picked meanwhile
   M.shown = { ...sel, pinned };
   const held = box.contains(document.activeElement) && document.activeElement.matches(".det-full");
   const bench = esc(shortBench(r.bench));
   const question = asked(messages(r).findLast((m) => m.role === "user")?.content || "");
-  const pos = (M.data.models.find((x) => x.model === sel.model)?.cells[sel.bench] || []).findIndex((c) => c[0] === sel.item_id) + 1;
+  const pos = cellsOf(M, sel, sel.bench).findIndex((c) => c[0] === sel.item_id) + 1;
   box.innerHTML = `<div class="det-top">${markHtml(r.score, r.error)}<span class="pill-b">${bench}</span>
       ${!M.live ? "" : pinned ? '<button class="link-btn det-follow">Back to latest ›</button>' : '<span class="muted small det-follow">latest answer</span>'}</div>
     <h4 class="det-model" title="${esc(r.model)}">${nameHtml(r.model, "")}</h4>
@@ -201,8 +203,8 @@ async function renderDetail(M) {
     <div class="det-q">${richText(question)}</div>
     ${verdictHtml(r)}
     <button class="btn det-full">${ICONS.expand}Open full details</button>`;
-  $(".det-full", box).onclick = () => openAnswer(M.run, sel, () => inOrder(M, sel.model), (to) => {
-    Object.assign(M, { sel: { model: to.model, bench: to.bench, item_id: to.item_id }, pinned: true });
+  $(".det-full", box).onclick = () => openAnswer(M.run, sel, () => inOrder(M, sel), (to) => {
+    Object.assign(M, { sel: { run_id: to.run_id, model: to.model, bench: to.bench, item_id: to.item_id }, pinned: true });
     renderMosaic(M);
   });
   if (held) $(".det-full", box).focus({ preventScroll: true });      // drawing it again drops the focus

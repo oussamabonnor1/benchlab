@@ -14,7 +14,8 @@ from .. import scheduler, threejs
 from ..core import REGISTRY
 from ..explain import HOW
 from ..export import to_html, to_markdown
-from ..report import leaderboard, mosaic, run_report
+from ..joined import joined_mosaic, joined_report, joined_run, joined_runs
+from ..report import leaderboard
 from ..runner import RunConfig, shot_path, shots_dir
 from . import App, answer_with
 
@@ -74,10 +75,14 @@ def routes(app: App) -> APIRouter:
         return runner.live(have)
 
     # ---------------------------------------------------------------- past runs
+    def whole(run_id: int) -> dict:
+        find(run_id)
+        return joined_run(db, run_id)
+
     @api.get("/runs")
     def runs():
         runner.notice_dead_runs()
-        return db.runs()
+        return joined_runs(db)
 
     @api.delete("/runs/{run_id}")
     def delete_run(run_id: int):
@@ -90,27 +95,25 @@ def routes(app: App) -> APIRouter:
 
     @api.get("/runs/{run_id}/report")
     def report(run_id: int):
-        find(run_id)
-        return run_report(db, run_id)
+        return joined_report(db, whole(run_id))
 
     @api.get("/runs/{run_id}/log")
     def log(run_id: int):
-        return db.log(run_id)
+        return [line for part in whole(run_id)["parts"] for line in db.log(part)]
 
     @api.get("/runs/{run_id}/mosaic")
     def run_mosaic(run_id: int):
-        run = find(run_id)
+        run = whole(run_id)
         try:
             planned = runner.plan(RunConfig(**run["config"]))["benchmarks"]
         except ValueError:       # its profile is gone: show what was answered
             planned = []
-        return mosaic(run, planned, db.answered(run_id))
+        return joined_mosaic(db, run, planned)
 
     @api.get("/runs/{run_id}/export")
     def export(run_id: int, format: Literal["html", "md", "pdf"] = "html", download: bool = True):
         """One run as a file: html (self-contained page), md (markdown), or pdf (the HTML page opens and asks to print)."""
-        find(run_id)
-        rep = run_report(db, run_id)
+        rep = joined_report(db, whole(run_id))
         text = to_markdown(rep) if format == "md" else to_html(rep, print_now=format == "pdf")
         headers = {"Content-Disposition": f'attachment; filename="benchlab-run-{run_id}.{format}"'} \
             if download and format != "pdf" else {}
@@ -176,7 +179,7 @@ def routes(app: App) -> APIRouter:
     # ---------------------------------------------------------------- leaderboard
     @api.get("/leaderboard")
     def ranking():
-        return leaderboard(db)
+        return leaderboard(db, {part: r["id"] for r in joined_runs(db) for part in r["parts"]})
 
     @api.get("/hidden")
     def hidden_rows():

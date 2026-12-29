@@ -265,10 +265,6 @@ td.chev, .chev { color: var(--text-tertiary); width: 1%; text-align: right; font
 tr.click:hover td.chev, .bm-row:hover .chev { color: var(--accent); }
 .srv-cell { white-space: nowrap; }
 table.runs .seed { font-variant-numeric: tabular-nums; }
-table.runs .fold .chev button { display: inline-block; transition: transform .15s; }
-table.runs .fold .chev [aria-expanded=true] { transform: rotate(90deg); }
-table.runs .in-fold { background: var(--surface-2); }
-table.runs .in-fold td:first-child { padding-left: 26px; }
 .ranktable .srv-cell { padding-inline: 4px; font-size: var(--text-s); }
 .ranktable .srv-cell .mlogo { margin-right: 6px; }
 .run-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
