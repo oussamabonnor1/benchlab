@@ -11,6 +11,7 @@ import { newMosaic, renderMosaic } from "./answers.js";
 import { openItems, openRunModel } from "./models.js";
 import { resumeRun, showNext } from "./live.js";
 import { runFilters } from "./runfilter.js";
+import { foldRuns } from "./runfold.js";
 
 const modelNames = (r) => r.models.map((m) => shortName(m.model, r.backend));
 const iconButton = (name, label, data, look, about = label) => `<button class="btn icon-btn ${look}" ${data} aria-label="${label}" ${tip(about)}>${ICONS[name]}</button>`;
@@ -51,19 +52,42 @@ export async function loadRuns({ run } = {}) {
   runFilters($("#runs-filter"), runs, renderRuns);
   if (!runs.length) { $("#runs-list").innerHTML = '<div class="empty">No runs yet. Start one from <a href="#" data-goto="newrun">New run</a>.</div>'; }
 }
-function renderRuns(runs) {
-  if (!runs.length) { $("#runs-list").innerHTML = '<div class="empty">No run fits these filters.</div>'; return; }
-  $("#runs-list").innerHTML = `<div class="card flush table-wrap"><table class="runs"><thead><tr><th>#</th><th>Status</th><th>Profile</th><th>Thinking</th><th>Answers</th><th>Models</th><th>Server</th><th>Date</th><th ${tip("Pauses don't count")}>Duration</th><th>Computer</th><th></th><th></th></tr></thead><tbody>
-  ${runs.map((r) => `<tr class="click" data-run="${r.id}" title="Open run #${r.id}'s report"><td class="muted">${r.id}</td><td>${runPill(r.status, r.models)}</td>
-    <td>${esc(profileLabel(r.profile))}</td><td>${esc(effLabel(r.thinking))}</td><td>${missed(r) || r.n_results}</td>
+const opened = new Set();      // the folded rows you opened, by their newest run
+const runRow = (r, fold) => `<tr class="click${fold ? ` in-fold${opened.has(fold) ? "" : " hidden"}` : ""}" ${fold ? `data-in="${fold}" ` : ""}data-run="${r.id}" title="Open run #${r.id}'s report"><td class="muted">${r.id}</td><td>${runPill(r.status, r.models)}</td>
+    <td>${esc(profileLabel(r.profile))}</td><td>${esc(effLabel(r.thinking))}</td><td class="seed">${esc(r.seed ?? "–")}</td><td>${missed(r) || r.n_results}</td>
     <td class="wrap" ${tip(modelNames(r).join(", "))}>${namesHtml(r.models.map((m) => m.model), r.backend, 26)}</td>
     <td class="srv-cell">${serverLogo(r.backend)}${esc(r.backend)}</td>
     <td ${tip(fmtDate(r.created))}>${esc(fmtDay(r.created))}</td><td>${fmtDur(r.elapsed || null)}</td>
     <td ${tip(computerTip(r.hardware))}>${esc(computerName(r.hardware))}</td>
     <td class="actions">${iconButton("rerun", "Edit and rerun", `data-edit="${r.id}"`, "quiet")}${iconButton("trash", "Delete this run and its answers", `data-del="${r.id}"`, "quiet danger")}${
       resumable(r) ? iconButton(resumeIcon(r), resumeText(r), `data-resume="${r.id}"`, r.status === "done" ? "attention" : "primary", `${resumeText(r)}. ${resumeTip(r)}.`) : ""}</td>
-    <td class="chev"><button class="plain" aria-label="Open run #${r.id}">›</button></td></tr>`).join("")}</tbody></table></div>`;
-  $$("#runs-list tr.click").forEach((tr) => (tr.onclick = (e) => { if (!e.target.closest(".actions button")) showRun(+tr.dataset.run); }));
+    <td class="chev"><button class="plain" aria-label="Open run #${r.id}">›</button></td></tr>`;
+// Runs of one model on the same questions: a click shows them
+function foldRow(runs) {
+  const [r] = runs, ids = runs.map((x) => x.id).reverse(), about = `${runs.length} runs of the same model on the same questions`;
+  const times = runs.map((x) => x.elapsed).filter(Boolean).sort((a, b) => a - b), span = new Set([times[0], times.at(-1)].map((t) => fmtDur(t || null)));
+  return `<tr class="click fold" data-fold="${r.id}"><td class="muted" ${tip(about)}>${ids.join(", ")}</td><td>${runPill(r.status, r.models)}</td>
+    <td>${esc(profileLabel(r.profile))}</td><td>${esc(effLabel(r.thinking))}</td><td class="seed">${esc(r.seed)}</td><td>${runs.length} × ${r.n_results}</td>
+    <td class="wrap" ${tip(modelNames(r).join(", "))}>${namesHtml(r.models.map((m) => m.model), r.backend, 26)}</td>
+    <td class="srv-cell">${[...new Set(runs.map((x) => x.backend))].map((b) => `<div>${serverLogo(b)}${esc(b)}</div>`).join("")}</td>
+    <td ${tip(fmtDate(r.created))}>${esc(fmtDay(r.created))}</td><td>${[...span].join(" – ")}</td>
+    <td ${tip(computerTip(r.hardware))}>${esc(computerName(r.hardware))}</td>
+    <td class="actions">${runs.length === 2 ? iconButton("compare", "Compare these two runs", `data-compare="${ids.join("-")}"`, "quiet") : ""}</td>
+    <td class="chev"><button class="plain" aria-label="${about}" aria-expanded="${opened.has(r.id)}">›</button></td></tr>`;
+}
+function renderRuns(runs) {
+  if (!runs.length) { $("#runs-list").innerHTML = '<div class="empty">No run fits these filters.</div>'; return; }
+  $("#runs-list").innerHTML = `<div class="card flush table-wrap"><table class="runs"><thead><tr><th>#</th><th>Status</th><th>Profile</th><th>Thinking</th><th ${tip("Runs with the same profile and seed got the same questions")}>Seed</th><th>Answers</th><th>Models</th><th>Server</th><th>Date</th><th ${tip("Pauses don't count")}>Duration</th><th>Computer</th><th></th><th></th></tr></thead><tbody>
+  ${foldRuns(runs).map((f) => (f.length > 1 ? foldRow(f) + f.map((r) => runRow(r, f[0].id)).join("") : runRow(f[0]))).join("")}</tbody></table></div>`;
+  $$("#runs-list tr.fold").forEach((tr) => (tr.onclick = (e) => {
+    if (e.target.closest(".actions button")) return;
+    const id = +tr.dataset.fold, open = !opened.has(id);
+    opened[open ? "add" : "delete"](id);
+    $("[aria-expanded]", tr).setAttribute("aria-expanded", open);
+    $$(`#runs-list [data-in="${id}"]`).forEach((x) => x.classList.toggle("hidden", !open));
+  }));
+  $$("#runs-list [data-compare]").forEach((b) => (b.onclick = () => { hideTip(); showCompare(...b.dataset.compare.split("-").map(Number)); }));
+  $$("#runs-list [data-run]").forEach((tr) => (tr.onclick = (e) => { if (!e.target.closest(".actions button")) showRun(+tr.dataset.run); }));
   $$("#runs-list [data-resume]").forEach((b) => (b.onclick = () => resumeRun(b.dataset.resume)));
   $$("#runs-list [data-edit]").forEach((b) => (b.onclick = () => editRun(runs.find((r) => r.id === +b.dataset.edit))));
   $$("#runs-list [data-del]").forEach((b) => (b.onclick = async () => {

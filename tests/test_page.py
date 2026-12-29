@@ -1327,6 +1327,41 @@ def test_a_finished_run_offers_to_retry_its_failed_questions(page, results):
     assert page.problems == []
 
 
+def test_runs_of_one_model_on_the_same_questions_are_one_row(page, results):
+    page.goto("/")
+    first = page.evaluate("fetch('/api/runs').then((r) => r.json())")[0]
+
+    def run(i, backend, model, quant="UD-Q4_K_XL", seed=7, status="done", **config):
+        return {**first, "id": i, "backend": backend, "seed": seed, "status": status, "n_errors": 0, "elapsed": i * 60,
+                "config": {**first["config"], "benchmarks": None, **config},
+                "models": [{**first["models"][0], "model": model, "status": status, "info": {"gguf_variant": quant}}]}
+
+    unsloth, strata = "unsloth/Qwen4-35B-A3B-GGUF", "Qwen Qwen4-35B-A3B UD-Q4_K_XL"
+    runs = [run(29, "unsloth", unsloth), run(28, "unsloth", unsloth, status="paused"),      # still needs you
+            run(27, "Strata", strata, seed=8), run(26, "unsloth", unsloth, quant="Q4_K_M"),
+            run(25, "unsloth", "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF"), run(24, "Strata", strata, benchmarks=["arithmetic"]),
+            run(23, "Strata", strata)]
+    page.route("**/api/runs", lambda r: r.fulfill(json=runs))
+    page.goto("/#/runs")
+    seen = page.locator("#runs-list tr.click:visible td:first-child")
+    expect(seen).to_have_text(["23, 29", "28", "27", "26", "25", "24"])
+    fold = page.locator("#runs-list tr.fold")
+    expect(fold.locator(".seed")).to_have_text("7")
+    expect(fold.locator(".srv-cell")).to_contain_text("unsloth")
+    expect(fold.locator(".srv-cell")).to_contain_text("Strata")
+    button = fold.get_by_role("button", name="2 runs of the same model on the same questions")
+    button.press("Enter")
+    expect(seen).to_have_text(["23, 29", "29", "23", "28", "27", "26", "25", "24"])
+    expect(button).to_have_attribute("aria-expanded", "true")
+    page.get_by_label("Run number or model").fill("#23")      # found on its own
+    expect(seen).to_have_text(["23"])
+    page.get_by_label("Run number or model").fill("")
+    fold.click()
+    expect(seen).to_have_count(6)
+    fold.get_by_role("button", name="Compare these two runs").click()
+    expect(page).to_have_url(re.compile("#/runs/23-29$"))
+
+
 def test_the_runs_list_names_one_model_and_counts_the_rest(page, results):
     page.goto("/")
     run = page.evaluate("fetch('/api/runs').then((r) => r.json())")[0]
