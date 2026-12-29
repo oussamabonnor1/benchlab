@@ -1,6 +1,6 @@
 // The rankings table, the same on the Leaderboard and on a run's page, and the score maths behind it.
 import { $, $$, benchInfo, benchName, CFG, effLabel, effTxt, esc, fmtDur, fmtTps, pct, plural, profileLabel, quantTip, readStore, S, shortName, shortQuant, shownLevel, ucShort } from "./core.js";
-import { modelLogo } from "./logos.js";
+import { modelLogo, serverLogo } from "./logos.js";
 import { openBenchmark } from "./benchmarks.js";
 import { computerLines, computerTip } from "./hardware.js";
 import { energyCell, energyUsed, scoreHeat, speedHeat, timeHeat } from "./limits.js";
@@ -75,7 +75,7 @@ function columnsOff() {
   const mine = readStore(COLUMNS) || {};
   return new Set([...START_OFF.filter((k) => !mine[k]), ...Object.keys(mine).filter((k) => !mine[k])]);
 }
-const EXTRA = [["thinking", "Thinking"], ["wrong", "Wrong answers"], ["speed", "Speed"], ["time", "Duration"], ["energy", "Energy"], ["questions", "Questions"], ["profile", "Profile"], ["computer", "Computer"]];
+const EXTRA = [["server", "Server"], ["thinking", "Thinking"], ["wrong", "Wrong answers"], ["speed", "Speed"], ["time", "Duration"], ["energy", "Energy"], ["questions", "Questions"], ["profile", "Profile"], ["computer", "Computer"]];
 
 export function columnsMenu(el, rows, redraw) {
   const off = columnsOff(), tasks = Object.keys(CFG.use_cases).filter((k) => rows.some((r) => r.use_cases[k])).map((k) => [k, CFG.use_cases[k].label]);
@@ -143,7 +143,9 @@ const quantText = ({ info }) => info?.gguf_variant && `<span ${tip(quantTip(info
 // sort: {k, up} changes only the order on screen; null is the normal ranking. An arrow goes best first, reversed, then back to normal.
 // partial: row -> what it's missing. onCell(row, test): what clicking a test's score does.
 export function rankTable({ el, rows, uc, sort, partial = new Map(), open, onUc, onSort, onCell }) {
-  const showUc = uc === "overall", off = columnsOff(), on = (k) => !off.has(k);
+  const showUc = uc === "overall", off = columnsOff();
+  if (!rows.some((r) => r.run)) off.add("server");       // a run's own page: all on the same one
+  const on = (k) => !off.has(k);
   if (sort && off.has(sort.k)) sort = null;
   const rank = new Map(rows.map((r, i) => [r, i + 1]));
   const cols = showUc ? Object.keys(CFG.use_cases).filter((k) => on(k) && rows.some((r) => r.use_cases[k]))
@@ -220,8 +222,9 @@ export function rankTable({ el, rows, uc, sort, partial = new Map(), open, onUc,
     const under = [r.run && !on("profile") && esc(profileLabel(r.profile)), r.run && `run #${r.run}`, questionsText(r, pc, on("questions")), quantText(r)].filter(Boolean).join(" · ");
     return `<tr class="click" data-i="${i}" title="Open ${esc(name)} (${esc(effTxt(shownLevel(r)))}) - full report">
       <td class="rank"><span class="star-slot">${nameIcon(r, pc, best != null && sc === best ? `<i class="star" ${tip(showUc ? "Best overall" : `Best in ${scoreName}`)}></i>` : "")}</span><span ${tip(scoreTip)}>${sc == null ? "–" : "#" + rank.get(r)}</span></td>
-      <td><div class="mname" title="${esc(r.model)} · ${esc(r.backend)} server">${modelLogo(r.model)}<button class="plain">${esc(nameOf(i))}</button>${twin ? `<span class="srv">${esc(r.backend)}</span>` : ""}</div>
+      <td><div class="mname" title="${esc(r.model)} · ${esc(r.backend)} server">${modelLogo(r.model)}<button class="plain">${esc(nameOf(i))}</button>${twin && !on("server") ? `<span class="srv">${esc(r.backend)}</span>` : ""}</div>
         ${under ? `<span class="under of-run">${under}</span>` : ""}</td>
+      ${on("server") ? `<td class="srv-cell">${serverLogo(r.backend)}${esc(r.backend)}</td>` : ""}
       ${on("thinking") ? thinkingCell(r) : ""}
       <td ${tip(scoreTip)}><div class="overall meter ${pc ? "is-partial" : ""}">${scoreMeter(sc)}<b>${pct(sc)}</b></div></td>
       ${cols.map((c) => scoreCell(r, c)).join("")}${lastCells(r)}
@@ -229,7 +232,8 @@ export function rankTable({ el, rows, uc, sort, partial = new Map(), open, onUc,
   };
 
   const sortHead = (k, name, about) => `<th class="num"><span class="th-in"><span ${tip(about)}>${name}</span>${arrow(k, name)}</span></th>`;
-  const heads = ['<th class="rank-h">Rank</th><th>Model</th>', on("thinking") && '<th class="eff-h">Thinking</th>',
+  const heads = ['<th class="rank-h">Rank</th><th>Model</th>', on("server") && `<th ${tip("The app that ran the model. The same model can answer differently in another one.")}>Server</th>`,
+    on("thinking") && '<th class="eff-h">Thinking</th>',
     `<th><span class="th-in">${esc(scoreName)}${arrow("score", scoreName)}</span></th>`, ...cols.map(headCell),
     on("wrong") && sortHead("wrong", "Wrong", "Answers that scored nothing"),
     on("speed") && sortHead("speed", "Speed", "Tokens per second"),

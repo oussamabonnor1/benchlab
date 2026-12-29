@@ -770,8 +770,8 @@ def test_logos_say_who_made_and_changed_a_model(page, results):
     files = page.evaluate("""async () => { const js = await (await fetch("/static/js/logos.js")).text();
         const names = [...js.matchAll(/^  \\["(\\w+)", "/gm)].map((m) => m[1]);
         return Promise.all(names.map(async (n) => [n, (await fetch(`/static/logos/${n}.svg`)).status])); }""")
-    assert len(files) == 34 and all(status == 200 for _, status in files), files
-    expect(page.locator("#lb-table .mlogo")).to_have_count(page.locator("#lb-table tr.click").count())
+    assert len(files) == 35 and all(status == 200 for _, status in files), files
+    expect(page.locator("#lb-table .mname .mlogo")).to_have_count(page.locator("#lb-table tr.click").count())
     assert page.problems == []
 
 
@@ -787,6 +787,7 @@ def test_servers_have_their_logo(page, results):
                              ({"name": "pc", "kind": "openai", "base_url": "http://127.0.0.1:12345"}, "server"),
                              ({"name": "unsloth"}, "unsloth")):
         assert page.evaluate(app, server) == expected, server
+    assert page.evaluate("""async () => (await import("/static/js/logos.js")).serverApp({ name: "Strata" }).app""") == "Strata"
     for tab, logo in (("runs", "#runs-list .srv-cell"), ("settings", "#srv-list td"), ("newrun", "#nr-backend-logo")):
         page.click(f'nav [data-tab="{tab}"]')
         expect(page.locator(f"{logo} .mlogo").first).to_be_visible()
@@ -893,6 +894,29 @@ def test_names_in_the_chart_can_be_chosen(page, results):
     shows("best", "middle", "fast")
     expect(only).to_be_checked()                                    # and the menu stayed open
     assert page.problems == []
+
+
+def test_the_server_that_ran_the_model_has_a_column(page, results):
+    page.goto("/")
+    row = page.evaluate("fetch('/api/leaderboard').then((r) => r.json())")[0]
+    page.route("**/api/leaderboard", lambda r: r.fulfill(json=[{**row, "backend": b} for b in ("unsloth", "Strata", "my box")]))
+    page.reload()
+    cells = page.locator("#lb-table .srv-cell")
+    expect(cells).to_have_text(["unsloth", "Strata", "my box"])
+    expect(page.locator("#lb-table .mname .srv")).to_have_count(0)          # not said twice
+    cells.nth(1).locator(".mlogo").hover()
+    expect(page.locator("#tooltip")).to_have_text("Strata")
+    check(page)
+    page.click("#lb-cols summary")
+    page.uncheck('#lb-cols input[value="server"]')
+    expect(cells).to_have_count(0)
+    expect(page.locator("#lb-table .mname .srv")).to_have_count(3)
+    page.click("#lb-cols >> text=Reset")
+    page.unroute("**/api/leaderboard")
+    page.click('nav [data-tab="runs"]')
+    page.click("tr[data-run]")
+    expect(page.locator("#rd-table thead")).to_contain_text("Overall")
+    expect(page.locator("#rd-table thead")).not_to_contain_text("Server")   # a run has only one
 
 
 def test_columns_can_be_hidden_and_opened(page, results):

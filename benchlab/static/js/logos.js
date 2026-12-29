@@ -69,6 +69,7 @@ const SERVERS = [
   ["lmstudio", "LM Studio", /lm[ ._-]?studio/i],
   ["llamacpp", "llama.cpp", /llama[ ._-]?(cpp|server)/i],
   ["vllm", "vLLM", /vllm/i],
+  ["server", "Strata", /strata/i],
 ];
 // Several apps are "OpenAI-compatible": the name says which, or LM Studio's own port. A run keeps only its server's name.
 export function serverApp({ name = "", kind, base_url: url = "" }) {
